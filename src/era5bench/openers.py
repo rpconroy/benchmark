@@ -94,12 +94,25 @@ def open_kerchunk_case(case: Case, cfg: Config) -> xr.Dataset:
     )
 
 
-def icechunk_storage(url: str, storage_options: dict[str, Any] | None = None, *, credentials: dict[str, Any] | None = None):
+def aws_profile_credentials(profile: str) -> dict[str, Any]:
+    """Static S3 credential kwargs (for ``icechunk.s3_storage``) from a profile in ~/.aws/credentials."""
+    import botocore.session
+
+    creds = botocore.session.Session(profile=profile).get_credentials()
+    if creds is None:
+        raise RuntimeError(f"no AWS credentials found for profile {profile!r}")
+    f = creds.get_frozen_credentials()
+    return {"access_key_id": f.access_key, "secret_access_key": f.secret_key, "session_token": f.token}
+
+
+def icechunk_storage(url: str, storage_options: dict[str, Any] | None = None, *,
+                     credentials: dict[str, Any] | None = None):
     """Build an icechunk Storage for a local path or an ``s3://bucket/prefix`` URL.
 
-    ``storage_options`` use s3fs-style names (``anon``, ``endpoint_url``); any other keys are passed
-    through to ``icechunk.s3_storage`` (e.g. ``region``, ``force_path_style``, ``allow_http``).
-    ``credentials`` is an optional dict of ``s3_storage`` credential kwargs (for writing).
+    ``storage_options`` use s3fs-style names: ``anon``, ``profile`` (an AWS profile, resolved to static
+    credentials) and ``endpoint_url``. Any other keys are passed through to ``icechunk.s3_storage``
+    (e.g. ``region``, ``force_path_style``, ``allow_http``). ``credentials`` is an explicit dict of
+    ``s3_storage`` credential kwargs and takes precedence over ``profile``.
     """
     import icechunk
 
@@ -110,6 +123,9 @@ def icechunk_storage(url: str, storage_options: dict[str, Any] | None = None, *,
         raise ValueError(f"icechunk: unsupported protocol {proto!r} for {url}")
     so = dict(storage_options or {})
     anon = so.pop("anon", False)
+    profile = so.pop("profile", None)
+    if credentials is None and profile and not anon:
+        credentials = aws_profile_credentials(profile)
     bucket, _, prefix = url.removeprefix("s3://").partition("/")
     return icechunk.s3_storage(bucket=bucket, prefix=prefix.strip("/"), anonymous=bool(anon),
                                **(credentials or {}), **so)

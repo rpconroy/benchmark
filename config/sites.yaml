@@ -23,7 +23,8 @@ run:
 
 # Shared settings (YAML anchors)
 x-paths:
-  boreas_anon: &boreas_anon {anon: true, endpoint_url: "https://boreas.hpc.ucar.edu"}
+  # Objects we upload under era5bench/ are private, so Boreas cases read with credentials (default AWS profile).
+  boreas_auth: &boreas_auth {profile: default, endpoint_url: "https://boreas.hpc.ucar.edu"}
 
 cases:
   # ---------------- zarr (ARCO-ERA5 chunking: time=1, full 721x1440 grid, blosc-lz4) ----
@@ -40,7 +41,7 @@ cases:
     platform: boreas
     url: s3://gdex-data2/era5bench/zarr/era5_2t_202001-202002.zarr
     variable: 2m_temperature
-    storage_options: *boreas_anon
+    storage_options: *boreas_auth
 
   - name: zarr-campaign
     format: zarr
@@ -78,7 +79,7 @@ cases:
     urls:
       - s3://gdex-data2/era5bench/netcdf/e5.oper.an.sfc.128_167_2t.ll025sc.2020010100_2020013123.nc
       - s3://gdex-data2/era5bench/netcdf/e5.oper.an.sfc.128_167_2t.ll025sc.2020020100_2020022923.nc
-    storage_options: *boreas_anon
+    storage_options: *boreas_auth
     open_options: {cache_type: readahead, block_size: 8388608}
 
   - name: netcdf-tds
@@ -115,7 +116,7 @@ cases:
     variable: VAR_2T
     netcdf_case: netcdf-boreas
     refs: s3://gdex-data2/era5bench/kerchunk/era5_2t_202001-202002.boreas.json
-    refs_storage_options: *boreas_anon
+    refs_storage_options: *boreas_auth
 
   # ---------------- icechunk (zarr v3 data model, ARCO chunking; needs the `icechunk` package) -------
   - name: icechunk-boreas
@@ -123,7 +124,7 @@ cases:
     platform: boreas
     url: s3://gdex-data2/era5bench/icechunk/era5_2t_202001-202002
     variable: 2m_temperature
-    storage_options: *boreas_anon
+    storage_options: *boreas_auth
 
   - name: icechunk-campaign
     format: icechunk

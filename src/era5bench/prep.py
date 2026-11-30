@@ -80,20 +80,6 @@ def _blosc_v3(enc: dict):
     return BloscCodec(cname=cname, clevel=clevel, shuffle=shuffle)
 
 
-def _icechunk_write_credentials(write_options: dict | None) -> dict:
-    """``s3_storage`` credential kwargs for writing: an AWS ``profile`` from write_options, else the environment."""
-    profile = (write_options or {}).get("profile")
-    if not profile:
-        return {"from_env": True}
-    import botocore.session
-
-    creds = botocore.session.Session(profile=profile).get_credentials()
-    if creds is None:
-        raise RuntimeError(f"no AWS credentials found for profile {profile!r}")
-    f = creds.get_frozen_credentials()
-    return {"access_key_id": f.access_key, "secret_access_key": f.secret_key, "session_token": f.token}
-
-
 def copy_icechunk(src: Case, dst: Case, time: tuple[str, str], *, write_options: dict | None = None,
                   overwrite: bool = False) -> None:
     """Write ``src.variable`` over ``time`` from a zarr source into a new Icechunk repo at ``dst.url``.
@@ -119,12 +105,9 @@ def copy_icechunk(src: Case, dst: Case, time: tuple[str, str], *, write_options:
     print(f"[icechunk] {src.url} -> {dst.url}  shape={dict(sub.sizes)} chunks={enc.get('chunks')} "
           f"size={sub[dst.variable].nbytes / 1e9:.2f} GB")
 
-    if protocol_of(dst.url) == "file":
-        storage = icechunk_storage(dst.url)
-    else:
-        opts = {k: v for k, v in {**(dst.storage_options or {}), **(write_options or {})}.items()
-                if k not in ("anon", "profile")}
-        storage = icechunk_storage(dst.url, opts, credentials=_icechunk_write_credentials(write_options))
+    opts = {k: v for k, v in {**(dst.storage_options or {}), **(write_options or {})}.items() if k != "anon"}
+    # A profile is resolved by icechunk_storage; with none, fall back to the AWS environment variables.
+    storage = icechunk_storage(dst.url, opts, credentials=None if "profile" in opts else {"from_env": True})
     repo = icechunk.Repository.create(storage)
     session = repo.writable_session("main")
     # Plain to_zarr on the session store (threaded dask is fine; icechunk.xarray.to_icechunk is only
