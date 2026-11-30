@@ -10,10 +10,17 @@ import xarray as xr
 import yaml
 
 from era5bench.config import load_config
-from era5bench.prep import build_kerchunk_refs, write_refs
+from era5bench.prep import build_kerchunk_refs, copy_icechunk, write_refs
 from era5bench.runner import main as runner_main
 from era5bench.worker import measure
 from era5bench.workloads import WORKLOADS
+
+
+try:
+    import icechunk  # noqa: F401
+    HAVE_ICECHUNK = True
+except ImportError:
+    HAVE_ICECHUNK = False
 
 
 @pytest.fixture(scope="module")
@@ -50,10 +57,15 @@ def cfg(tmp_path_factory):
              "refs": str(d / "refs.json"), "variable": "VAR_2T"},
         ],
     }
+    if HAVE_ICECHUNK:
+        raw["cases"].append({"name": "i", "format": "icechunk", "platform": "t",
+                             "url": str(d / "t.icechunk"), "variable": "2m_temperature"})
     cpath = d / "cfg.yaml"
     cpath.write_text(yaml.safe_dump(raw))
     c = load_config(cpath)
     write_refs(build_kerchunk_refs(c.case("k"), c), c.case("k").refs)
+    if HAVE_ICECHUNK:
+        copy_icechunk(c.case("z"), c.case("i"), c.subset.time)
     return c
 
 
@@ -71,4 +83,4 @@ def test_runner_end_to_end(cfg, tmp_path):
     out = tmp_path / "r.csv"
     assert runner_main(["-c", str(cfg.path), "--workloads", "global_field", "-o", str(out)]) == 0
     df = pd.read_csv(out)
-    assert len(df) == 3 and (df["status"] == "ok").all()
+    assert len(df) == len(cfg.cases) and (df["status"] == "ok").all()

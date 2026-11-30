@@ -8,7 +8,7 @@ from typing import Any
 
 import yaml
 
-FORMATS = ("zarr", "netcdf", "kerchunk")
+FORMATS = ("zarr", "netcdf", "kerchunk", "icechunk")
 
 
 @dataclass
@@ -26,7 +26,7 @@ class Case:
     platform: str
     variable: str
     enabled: bool = True
-    # zarr: single store url/path. netcdf: list of files/urls. kerchunk: refs file.
+    # zarr/icechunk: single store/repo url or path. netcdf: list of files/urls. kerchunk: refs file.
     url: str | None = None
     urls: list[str] = field(default_factory=list)
     refs: str | None = None
@@ -77,8 +77,8 @@ def load_config(path: str | Path) -> Config:
         cases[case.name] = case
 
     for case in cases.values():
-        if case.format == "zarr" and not case.url:
-            raise ValueError(f"zarr case {case.name} needs `url`")
+        if case.format in ("zarr", "icechunk") and not case.url:
+            raise ValueError(f"{case.format} case {case.name} needs `url`")
         if case.format == "netcdf" and not case.urls:
             raise ValueError(f"netcdf case {case.name} needs `urls`")
         if case.format == "kerchunk":

@@ -16,6 +16,7 @@ dependencies:
   - gcsfs
   - aiohttp
   - kerchunk
+  - icechunk
   - ujson
   - pyyaml
   - pytest

@@ -41,8 +41,16 @@ cases:
     netcdf_case: netcdf-local
     refs: data/local/kerchunk/era5_2t_20200101-02.json
 
+  - name: icechunk-local
+    format: icechunk
+    platform: local
+    url: data/local/icechunk/era5_2t_20200101-02
+    variable: 2m_temperature
+
 prep:
   zarr_format: 2
   zarr_source: zarr-gcp
   zarr_targets: [zarr-local]
+  icechunk_source: zarr-local
+  icechunk_targets: [icechunk-local]
   kerchunk_cases: [kerchunk-local]

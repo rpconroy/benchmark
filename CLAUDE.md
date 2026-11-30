@@ -9,7 +9,8 @@ This project benchmarks how fast **ERA5 2m temperature** reads with xarray, comp
 |---|---|---|---|---|---|
 | zarr     | original | copy of ARCO subset | copy of ARCO subset | copy of ARCO subset | – |
 | netCDF   | – | upload of d633000 files | d633000 original | copy of d633000 files | OPeNDAP |
-| kerchunk | – | refs → Boreas netCDF | refs → campaign netCDF (+ existing GDEX refs) | refs → Lustre netCDF | – |
+| kerchunk | – | refs → Boreas netCDF | refs → campaign netCDF | refs → Lustre netCDF | – |
+| icechunk | – | repo built from Lustre zarr copy | same | same | – |
 
 Default test subset: `2m temperature`, **2020-01-01 → 2020-02-29**, hourly, 0.25°. Keep it at **two months or less** unless the user says otherwise.
 
@@ -32,7 +33,8 @@ Unverified values live in `config/sites.yaml` and are marked `# TODO(verify)`. A
 - Writable campaign scratch, where this repo is cloned: `/glade/campaign/collections/gdex/data/exchange/benchmark_test`.
 - Lustre work dir: `/lustre/desc1/gdex/work/rpconroy/benchmark`.
 - TDS is benchmarked over **OPeNDAP** only.
-- GDEX publishes kerchunk refs for d633000. Their location is TODO(verify). We also generate our own refs.
+- GDEX publishes kerchunk refs for d633000, but not for 2m temperature, so we generate our own refs for the 2t files (`scripts/prep_kerchunk.py`).
+- Icechunk repos (zarr v3, ARCO chunking) live at `.../icechunk/era5_2t_202001-202002` on Lustre, Campaign and Boreas (`s3://gdex-data2/era5bench/icechunk/...`). The ARCO store named `...zarr-v3` is actually zarr format 2.
 - Workloads: open/metadata, single-time global field, point time series, regional mean.
 
 ## Coding conventions
@@ -41,6 +43,7 @@ Unverified values live in `config/sites.yaml` and are marked `# TODO(verify)`. A
   - local or S3 netCDF → `engine="h5netcdf"`
   - OPeNDAP → `engine="netcdf4"`
   - kerchunk → `engine="zarr"` on `reference://` with `storage_options={"fo": ...}`
+  - icechunk → `engine="zarr"` on the read-only session store of `icechunk.Repository.open(...)` (zarr v3, `consolidated=False`)
 - All site-specific values come from `config/*.yaml`. Never hard-code paths or URLs in `src/`.
 - Every case must normalise to the variable name `t2m` with dims `(time, latitude, longitude)`, so all cases run the same workload code.
 - Each timed run happens in a **fresh subprocess** (`era5bench.worker`). This keeps fsspec, xarray and HDF5 caches from leaking between repeats.

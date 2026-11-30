@@ -15,7 +15,7 @@ from .config import Case, Config
 
 VAR = "t2m"
 
-DEFAULT_ENGINES = {"zarr": "zarr", "netcdf": "h5netcdf", "kerchunk": "zarr"}
+DEFAULT_ENGINES = {"zarr": "zarr", "netcdf": "h5netcdf", "kerchunk": "zarr", "icechunk": "zarr"}
 
 
 def protocol_of(url: str) -> str:
@@ -94,10 +94,48 @@ def open_kerchunk_case(case: Case, cfg: Config) -> xr.Dataset:
     )
 
 
+def icechunk_storage(url: str, storage_options: dict[str, Any] | None = None, *, credentials: dict[str, Any] | None = None):
+    """Build an icechunk Storage for a local path or an ``s3://bucket/prefix`` URL.
+
+    ``storage_options`` use s3fs-style names (``anon``, ``endpoint_url``); any other keys are passed
+    through to ``icechunk.s3_storage`` (e.g. ``region``, ``force_path_style``, ``allow_http``).
+    ``credentials`` is an optional dict of ``s3_storage`` credential kwargs (for writing).
+    """
+    import icechunk
+
+    proto = protocol_of(url)
+    if proto == "file":
+        return icechunk.local_filesystem_storage(url)
+    if proto != "s3":
+        raise ValueError(f"icechunk: unsupported protocol {proto!r} for {url}")
+    so = dict(storage_options or {})
+    anon = so.pop("anon", False)
+    bucket, _, prefix = url.removeprefix("s3://").partition("/")
+    return icechunk.s3_storage(bucket=bucket, prefix=prefix.strip("/"), anonymous=bool(anon),
+                               **(credentials or {}), **so)
+
+
+def open_icechunk_case(case: Case, cfg: Config) -> xr.Dataset:
+    """Open an Icechunk repo's ``main`` branch read-only. Repo + session setup counts as open time."""
+    import icechunk
+
+    storage = icechunk_storage(case.url, case.storage_options)
+    repo = icechunk.Repository.open(storage)
+    session = repo.readonly_session("main")
+    return xr.open_dataset(
+        session.store,
+        engine=case.engine or "zarr",
+        chunks=_chunks(cfg, case),
+        consolidated=False,  # icechunk keeps its own manifests, no .zmetadata
+        zarr_format=3,
+    )
+
+
 OPENERS = {
     "zarr": open_zarr_case,
     "netcdf": open_netcdf_case,
     "kerchunk": open_kerchunk_case,
+    "icechunk": open_icechunk_case,
 }
 
 

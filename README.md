@@ -1,6 +1,6 @@
 # benchmark
 
-This repo benchmarks ERA5 read performance across formats (zarr, kerchunk, netCDF) and storage platforms (GCP, Boreas S3, Campaign Store, Lustre, GDEX TDS) on NCAR Casper. All reads go through xarray with an explicit `engine=`.
+This repo benchmarks ERA5 read performance across formats (zarr, kerchunk, Icechunk, netCDF) and storage platforms (GCP, Boreas S3, Campaign Store, Lustre, GDEX TDS) on NCAR Casper. All reads go through xarray with an explicit `engine=`.
 
 The test subset is **ERA5 2 m temperature, 2020-01-01 → 2020-02-29** (1440 hourly steps, 0.25°, ~6 GB). Project rules and the list of open questions are in [CLAUDE.md](CLAUDE.md).
 
@@ -9,7 +9,8 @@ The test subset is **ERA5 2 m temperature, 2020-01-01 → 2020-02-29** (1440 hou
 |---|---|---|---|---|---|
 | **zarr** (ARCO chunks 1×721×1440, blosc-lz4) | ARCO original | copy | copy | copy | – |
 | **netCDF** (d633000, chunks 27×139×277, zlib) | – | upload | original | copy | OPeNDAP |
-| **kerchunk** (refs → netCDF) | – | ✓ | ✓ (+ GDEX refs, TBD) | ✓ | – |
+| **kerchunk** (refs → netCDF) | – | ✓ | ✓ | ✓ | – |
+| **icechunk** (zarr v3 data model, ARCO chunks, blosc-lz4) | – | ✓ | ✓ | ✓ | – |
 
 Workloads:
 - `open_only`: open the store and parse metadata.
@@ -22,20 +23,21 @@ The zarr and netCDF files differ in chunking. A point series on ARCO's time=1 ch
 ## Setup (Casper)
 ```bash
 cd /glade/campaign/collections/gdex/data/exchange/benchmark_test
-git clone <this repo> && cd benchmark
+git clone git@github.com:rpconroy/benchmark.git && cd benchmark
 module load conda
 conda env create -f environment.yml && conda activate era5bench
 pip install -e .
 ```
-First fill in the `TODO(verify)` entries in `config/sites.yaml`: Boreas prefix and write profile, ARCO store choice, GDEX kerchunk refs. Also set the PBS project code in `scripts/run_casper.pbs`.
+Check any remaining `TODO(verify)` entries in `config/sites.yaml` and the walltime in `scripts/run_casper.pbs`.
 
 ## Stage data (one time, run from a Casper login or compute node)
 ```bash
 python scripts/prep_copy_zarr.py    # ARCO subset -> Lustre, then Lustre -> Campaign, Boreas
+python scripts/prep_copy_icechunk.py # Icechunk repos (zarr v3) built from the Lustre zarr copy -> Lustre, Campaign, Boreas
 python scripts/prep_copy_netcdf.py  # d633000 files -> Lustre, Boreas
 python scripts/prep_kerchunk.py     # refs for campaign / lustre / boreas netCDF
 ```
-Each script takes `--only <case>` and `--overwrite`. Boreas writes use `prep.write_options.boreas` (an AWS profile, or `AWS_ACCESS_KEY_ID`/`AWS_SECRET_ACCESS_KEY`).
+Order matters: the Icechunk step reads the Lustre zarr copy, and kerchunk reads the netCDF copies. Each script takes `--only <case>` and `--overwrite`. Boreas writes use `prep.write_options.boreas` (an AWS profile, or `AWS_ACCESS_KEY_ID`/`AWS_SECRET_ACCESS_KEY`).
 
 ## Run
 ```bash
@@ -52,5 +54,5 @@ Each measurement runs in a fresh Python process and records `open_s`, `read_s` a
 ```bash
 conda activate era5bench && pip install -e .
 pytest -q                # offline synthetic fixture
-scripts/run_local.sh     # 2-day ARCO slice -> local zarr / netCDF / kerchunk + GCP
+scripts/run_local.sh     # 2-day ARCO slice -> local zarr / netCDF / kerchunk / icechunk + GCP
 ```

@@ -1,4 +1,4 @@
-"""Data staging: copy zarr subsets, copy/upload netCDF, generate kerchunk refs.
+"""Data staging: copy zarr subsets, build Icechunk repos, copy/upload netCDF, generate kerchunk refs.
 
 Nothing in here runs during benchmarking. The thin CLIs in ``scripts/`` call
 these functions.
@@ -16,7 +16,7 @@ import fsspec
 import xarray as xr
 
 from .config import Case, Config
-from .openers import protocol_of
+from .openers import icechunk_storage, protocol_of
 
 # Encoding keys worth carrying from the source store into the copy.
 _KEEP_VAR_ENC = {"chunks", "compressor", "compressors", "filters", "serializer", "dtype",
@@ -64,6 +64,74 @@ def copy_zarr(src: Case, dst: Case, time: tuple[str, str], *, write_options: dic
           f"size={sub[dst.variable].nbytes / 1e9:.2f} GB")
     sub.to_zarr(dst.url, mode="w", storage_options=so, consolidated=True, zarr_format=zarr_format,
                 compute=True)
+
+
+def _blosc_v3(enc: dict):
+    """A zarr-v3 Blosc codec matching the source array's blosc settings (ARCO: lz4, clevel 5, byte shuffle)."""
+    from zarr.codecs import BloscCodec
+
+    cname, clevel, shuffle = "lz4", 5, "shuffle"
+    comps = enc.get("compressors") or ((enc["compressor"],) if enc.get("compressor") else ())
+    for c in comps:
+        cfg = c.get_config() if hasattr(c, "get_config") else {}
+        if cfg.get("id") == "blosc":
+            cname, clevel = cfg.get("cname", cname), cfg.get("clevel", clevel)
+            shuffle = {0: "noshuffle", 1: "shuffle", 2: "bitshuffle"}.get(cfg.get("shuffle", 1), "shuffle")
+    return BloscCodec(cname=cname, clevel=clevel, shuffle=shuffle)
+
+
+def _icechunk_write_credentials(write_options: dict | None) -> dict:
+    """``s3_storage`` credential kwargs for writing: an AWS ``profile`` from write_options, else the environment."""
+    profile = (write_options or {}).get("profile")
+    if not profile:
+        return {"from_env": True}
+    import botocore.session
+
+    creds = botocore.session.Session(profile=profile).get_credentials()
+    if creds is None:
+        raise RuntimeError(f"no AWS credentials found for profile {profile!r}")
+    f = creds.get_frozen_credentials()
+    return {"access_key_id": f.access_key, "secret_access_key": f.secret_key, "session_token": f.token}
+
+
+def copy_icechunk(src: Case, dst: Case, time: tuple[str, str], *, write_options: dict | None = None,
+                  overwrite: bool = False) -> None:
+    """Write ``src.variable`` over ``time`` from a zarr source into a new Icechunk repo at ``dst.url``.
+
+    Chunk shape is kept from the source (ARCO: 1x721x1440). Icechunk is zarr v3 only, so the blosc
+    settings are re-expressed as a v3 Blosc codec rather than copied byte-for-byte.
+    """
+    import icechunk
+
+    so = write_options if write_options is not None else (dst.storage_options or None)
+    if _exists(dst.url, so):
+        if not overwrite:
+            print(f"[skip] {dst.url} exists (use --overwrite)")
+            return
+        _rm(dst.url, so)
+
+    sub = subset_zarr_source(src, time)
+    if dst.variable != src.variable:
+        sub = sub.rename({src.variable: dst.variable})
+    enc = sub[dst.variable].encoding
+    sub[dst.variable].encoding = {"chunks": enc.get("chunks"), "compressors": (_blosc_v3(enc),),
+                                  "dtype": enc.get("dtype")}
+    print(f"[icechunk] {src.url} -> {dst.url}  shape={dict(sub.sizes)} chunks={enc.get('chunks')} "
+          f"size={sub[dst.variable].nbytes / 1e9:.2f} GB")
+
+    if protocol_of(dst.url) == "file":
+        storage = icechunk_storage(dst.url)
+    else:
+        opts = {k: v for k, v in {**(dst.storage_options or {}), **(write_options or {})}.items()
+                if k not in ("anon", "profile")}
+        storage = icechunk_storage(dst.url, opts, credentials=_icechunk_write_credentials(write_options))
+    repo = icechunk.Repository.create(storage)
+    session = repo.writable_session("main")
+    # Plain to_zarr on the session store (threaded dask is fine; icechunk.xarray.to_icechunk is only
+    # needed for distributed writers, and breaks against recent xarray).
+    sub.to_zarr(session.store, mode="w", zarr_format=3, consolidated=False, compute=True)
+    snapshot = session.commit(f"ERA5 {dst.variable} {time[0]}..{time[1]} from {src.url}")
+    print(f"[icechunk] committed {snapshot}")
 
 
 def copy_netcdf(src: Case, dst: Case, *, write_options: dict | None = None, overwrite: bool = False) -> None:

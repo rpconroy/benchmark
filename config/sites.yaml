@@ -30,7 +30,7 @@ cases:
   - name: zarr-gcp
     format: zarr
     platform: gcp
-    url: gs://gcp-public-data-arco-era5/ar/full_37-1h-0p25deg-chunk-1.zarr-v3   # TODO(verify) store choice
+    url: gs://gcp-public-data-arco-era5/ar/full_37-1h-0p25deg-chunk-1.zarr-v3
     variable: 2m_temperature
     storage_options: {token: anon}
     notes: Full ARCO store; open time includes parsing metadata for ~270 variables.
@@ -38,7 +38,7 @@ cases:
   - name: zarr-boreas
     format: zarr
     platform: boreas
-    url: s3://gdex-data2/era5bench/zarr/era5_2t_202001-202002.zarr   # TODO(verify) prefix
+    url: s3://gdex-data2/era5bench/zarr/era5_2t_202001-202002.zarr
     variable: 2m_temperature
     storage_options: *boreas_anon
 
@@ -76,7 +76,7 @@ cases:
     platform: boreas
     variable: VAR_2T
     urls:
-      - s3://gdex-data2/era5bench/netcdf/e5.oper.an.sfc.128_167_2t.ll025sc.2020010100_2020013123.nc   # TODO(verify) prefix
+      - s3://gdex-data2/era5bench/netcdf/e5.oper.an.sfc.128_167_2t.ll025sc.2020010100_2020013123.nc
       - s3://gdex-data2/era5bench/netcdf/e5.oper.an.sfc.128_167_2t.ll025sc.2020020100_2020022923.nc
     storage_options: *boreas_anon
     open_options: {cache_type: readahead, block_size: 8388608}
@@ -114,25 +114,38 @@ cases:
     platform: boreas
     variable: VAR_2T
     netcdf_case: netcdf-boreas
-    refs: s3://gdex-data2/era5bench/kerchunk/era5_2t_202001-202002.boreas.json   # TODO(verify) prefix
+    refs: s3://gdex-data2/era5bench/kerchunk/era5_2t_202001-202002.boreas.json
     refs_storage_options: *boreas_anon
 
-  - name: kerchunk-gdex-published
-    format: kerchunk
+  # ---------------- icechunk (zarr v3 data model, ARCO chunking; needs the `icechunk` package) -------
+  - name: icechunk-boreas
+    format: icechunk
+    platform: boreas
+    url: s3://gdex-data2/era5bench/icechunk/era5_2t_202001-202002
+    variable: 2m_temperature
+    storage_options: *boreas_anon
+
+  - name: icechunk-campaign
+    format: icechunk
     platform: campaign
-    enabled: false   # TODO(verify) location/format of the GDEX-published d633000 refs
-    variable: VAR_2T
-    netcdf_case: netcdf-campaign
-    refs: TODO
-    notes: Existing GDEX refs. Enable once the path is known (and check what files they point at).
+    url: /glade/campaign/collections/gdex/data/exchange/benchmark_test/data/icechunk/era5_2t_202001-202002
+    variable: 2m_temperature
+
+  - name: icechunk-lustre
+    format: icechunk
+    platform: lustre
+    url: /lustre/desc1/gdex/work/rpconroy/benchmark/icechunk/era5_2t_202001-202002
+    variable: 2m_temperature
 
 prep:
   zarr_format: 2          # same as ARCO
   zarr_source: zarr-gcp
   zarr_targets: [zarr-lustre, zarr-campaign, zarr-boreas]   # first is copied from GCS, the rest from it
+  icechunk_source: zarr-lustre   # staged zarr copy (run prep_copy_zarr.py first)
+  icechunk_targets: [icechunk-lustre, icechunk-campaign, icechunk-boreas]
   netcdf_source: netcdf-campaign
   netcdf_targets: [netcdf-lustre, netcdf-boreas]
   kerchunk_cases: [kerchunk-campaign, kerchunk-lustre, kerchunk-boreas]
   write_options:
     # Credentials for writing to Boreas: an AWS profile (in ~/.aws/credentials) or AWS_* env vars.
-    boreas: {profile: boreas, endpoint_url: "https://boreas.hpc.ucar.edu"}   # TODO(verify) profile name
+    boreas: {profile: default, endpoint_url: "https://boreas.hpc.ucar.edu"}
