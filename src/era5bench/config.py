@@ -27,6 +27,7 @@ class Case:
     platform: str
     variable: str
     enabled: bool = True
+    timeout_s: float | None = None  # per-run timeout for this case (overrides run.timeout_s)
     # zarr/icechunk: single store/repo url or path. netcdf: list of files/urls. kerchunk: refs_dir.
     url: str | None = None
     urls: list[str] = field(default_factory=list)

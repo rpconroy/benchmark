@@ -82,6 +82,21 @@ def test_cases_agree(cfg, workload):
     assert np.allclose(vals, vals[0]), checks
 
 
+def test_timeout_is_per_case_and_not_repeated(cfg, tmp_path):
+    import yaml as _yaml
+
+    raw = _yaml.safe_load(cfg.path.read_text())
+    next(c for c in raw["cases"] if c["name"] == "z")["timeout_s"] = 0.01  # shorter than Python start-up
+    p = tmp_path / "t.yaml"
+    p.write_text(_yaml.safe_dump(raw))
+    out = tmp_path / "t.csv"
+    runner_main(["-c", str(p), "--cases", "z", "n", "--workloads", "global_field", "--repeats", "3", "-o", str(out)])
+    df = pd.read_csv(out)
+    z, n = df[df["case"] == "z"], df[df["case"] == "n"]
+    assert len(z) == 1 and z["status"].iloc[0] == "timeout"  # not retried on repeats 1 and 2
+    assert len(n) == 3 and (n["status"] == "ok").all()  # other cases keep the default timeout
+
+
 def test_runner_end_to_end(cfg, tmp_path):
     out = tmp_path / "r.csv"
     assert runner_main(["-c", str(cfg.path), "--workloads", "global_field", "-o", str(out)]) == 0

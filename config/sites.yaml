@@ -86,6 +86,9 @@ cases:
   - name: netcdf-tds
     format: netcdf
     platform: tds
+    # Shorter than run.timeout_s: from a laptop TDS took ~80 s to open and ~30 s per timestep, so the heavy
+    # workloads may time out. A timed-out workload is not repeated.
+    timeout_s: 900
     variable: VAR_2T
     engine: netcdf4   # OPeNDAP
     urls:

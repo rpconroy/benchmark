@@ -53,7 +53,7 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--cases", nargs="*", help="case names (default: all enabled)")
     p.add_argument("--workloads", nargs="*", choices=list(WORKLOADS), help="default: all")
     p.add_argument("--repeats", type=int, help="override run.repeats")
-    p.add_argument("--timeout", type=float, help="per-run timeout seconds (override run.timeout_s)")
+    p.add_argument("--timeout", type=float, help="per-run timeout seconds; overrides run.timeout_s and any per-case timeout_s")
     p.add_argument("-o", "--output", help="CSV path (default results/<config>_<timestamp>.csv)")
     p.add_argument("--dry-run", action="store_true", help="list the matrix and exit")
     a = p.parse_args(argv)
@@ -65,7 +65,7 @@ def main(argv: list[str] | None = None) -> int:
         cases = [c for c in cfg.cases.values() if c.enabled]
     workloads = a.workloads or list(cfg.run.get("workloads", WORKLOADS))
     repeats = a.repeats or int(cfg.run.get("repeats", 5))
-    timeout = a.timeout or float(cfg.run.get("timeout_s", 1800))
+    default_timeout = float(cfg.run.get("timeout_s", 1800))
 
     print(f"{len(cases)} cases x {len(workloads)} workloads x {repeats} repeats")
     for c in cases:
@@ -83,10 +83,13 @@ def main(argv: list[str] | None = None) -> int:
         w = csv.DictWriter(fh, fieldnames=FIELDS, extrasaction="ignore")
         if new:
             w.writeheader()
+        timed_out: set[tuple[str, str]] = set()
         for rep in range(repeats):
             for c in cases:
                 for wl in workloads:
-                    res = run_one(str(cfg.path), c.name, wl, timeout)
+                    if (c.name, wl) in timed_out:
+                        continue  # it timed out on an earlier repeat; don't spend the timeout again
+                    res = run_one(str(cfg.path), c.name, wl, a.timeout or c.timeout_s or default_timeout)
                     row = {
                         "timestamp": dt.datetime.now().isoformat(timespec="seconds"),
                         "host": host,
@@ -109,6 +112,9 @@ def main(argv: list[str] | None = None) -> int:
                     print(f"[rep {rep}] {c.name:24s} {wl:14s} {tstr}  check={res.get('check', '')}", flush=True)
                     if res["status"] != "ok":
                         print(f"          ! {res.get('error', '')[:300]}", flush=True)
+                    if res["status"] == "timeout":
+                        timed_out.add((c.name, wl))
+                        print(f"          skipping the remaining repeats of {c.name} / {wl}", flush=True)
 
     print(f"wrote {out}")
     return 0
