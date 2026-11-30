@@ -11,7 +11,7 @@ import yaml
 
 from era5bench.config import load_config
 from era5bench.openers import kerchunk_ref_pairs, kerchunk_storage_options, open_kerchunk_parts
-from era5bench.prep import build_single_refs, copy_icechunk, write_refs
+from era5bench.prep import build_single_refs, copy_icechunk, netcdf_chunks, rechunk_netcdf, write_refs
 from era5bench.runner import main as runner_main
 from era5bench.worker import measure
 from era5bench.workloads import WORKLOADS
@@ -124,3 +124,30 @@ def test_kerchunk_remote_fs_async_only_for_remote_data(cfg):
     assert remote["remote_protocol"] == "s3"
     assert remote["remote_options"] == {"anon": True, "asynchronous": True}
     assert remote["target_protocol"] == "s3"
+
+
+def test_rechunk_netcdf_keeps_data_and_compression(cfg, tmp_path):
+    import h5py
+
+    src = cfg.case("n").urls[0]
+    dst = str(tmp_path / "out" / "re.nc")
+    nlat, nlon = 73, 144
+    assert netcdf_chunks(src, "VAR_2T") == (12, 20, 40)
+    rechunk_netcdf(src, dst, "VAR_2T", (1, nlat, nlon))
+    assert netcdf_chunks(dst, "VAR_2T") == (1, nlat, nlon)
+    assert not (tmp_path / "out" / "re.nc.tmp").exists()
+    with h5py.File(src) as a, h5py.File(dst) as b:
+        assert (a["VAR_2T"][:] == b["VAR_2T"][:]).all()                      # exact values
+        assert (a["time"][:] == b["time"][:]).all()
+        for name in ("VAR_2T", "time", "latitude"):                           # attributes copied unchanged
+            skip = {"DIMENSION_LIST", "REFERENCE_LIST", "CLASS", "NAME"}  # HDF5 dimension-scale bookkeeping
+            ka = {k for k in a[name].attrs if not k.startswith("_") and k not in skip}
+            kb = {k for k in b[name].attrs if not k.startswith("_") and k not in skip}
+            assert ka == kb and all(np.array_equal(a[name].attrs[k], b[name].attrs[k]) for k in ka)
+        assert b["VAR_2T"].compression == a["VAR_2T"].compression == "gzip"   # compression kept
+        assert b["VAR_2T"].shuffle == a["VAR_2T"].shuffle
+    rechunk_netcdf(src, dst, "VAR_2T", (1, nlat, nlon))                      # already right: skipped, no error
+    with pytest.raises(RuntimeError, match="--overwrite"):                    # other chunking: refuses silently replacing
+        rechunk_netcdf(src, dst, "VAR_2T", (6, nlat, nlon))
+    rechunk_netcdf(src, dst, "VAR_2T", (6, nlat, nlon), overwrite=True)
+    assert netcdf_chunks(dst, "VAR_2T") == (6, nlat, nlon)

@@ -8,7 +8,7 @@ The test subset is **ERA5 2 m temperature, 2020-01-01 → 2020-02-29** (1440 hou
 | | GCP | Boreas | Campaign | Lustre | TDS |
 |---|---|---|---|---|---|
 | **zarr** (ARCO chunks 1×721×1440, blosc-lz4) | ARCO original | copy | copy | copy | – |
-| **netCDF** (d633000, zlib; chunk shape differs between the monthly files) | – | upload | original | copy | OPeNDAP |
+| **netCDF** (d633000, zlib, **rechunked to 1×721×1440** like the zarr) | – | upload | copy | copy | OPeNDAP (serves the Campaign copy) |
 | **kerchunk** (one refs file per netCDF file) | – | ✓ | ✓ | ✓ | – |
 | **icechunk** (zarr v3 data model, ARCO chunks, blosc-lz4) | – | disabled (see below) | ✓ | ✓ | – |
 
@@ -19,7 +19,7 @@ Workloads:
 - `regional_mean`: CONUS box, all timesteps, reduced to a mean.
 - `bulk_read`: sustained throughput. Every point of one week (`subset.bulk_time`), full grid, read in bounded-memory blocks. Reports MB/s of decompressed data, so it is comparable across formats (the other workloads return small results, so their `nbytes` is not storage throughput).
 
-The zarr and netCDF files differ in chunking. A point series on ARCO's time=1 chunks reads every chunk in the time range, so per-format results reflect chunk layout as well as storage speed.
+The published d633000 files are chunked 27×139×277 (January) and 26×141×282 (February), unlike ARCO's 1×721×1440, so the staged netCDF copies are rechunked to ARCO's shape (`prep.netcdf_chunks`) to compare like with like. Compression stays zlib (netCDF4 has no lz4) versus the zarr's blosc-lz4. The TDS serves the rechunked Campaign scratch copy (`files/exchange/benchmark_test/data/netcdf`). The original files remain as the disabled case `netcdf-source`.
 
 ## Setup (Casper)
 ```bash
@@ -31,14 +31,22 @@ pip install -e .
 ```
 Check any remaining `TODO(verify)` entries in `config/sites.yaml` and the walltime in `scripts/run_casper.pbs`.
 
-## Stage data (one time, run from a Casper login or compute node)
+## Stage data (one time, from a Casper login or compute node)
 ```bash
-python scripts/prep_copy_zarr.py    # ARCO subset -> Lustre, then Lustre -> Campaign, Boreas
-python scripts/prep_copy_icechunk.py # Icechunk repos (zarr v3) built from the Lustre zarr copy -> Lustre, Campaign
-python scripts/prep_copy_netcdf.py  # d633000 files -> Lustre, Boreas
-python scripts/prep_kerchunk.py     # one refs JSON per netCDF file, for Campaign / Lustre / Boreas
+python scripts/prep_all.py             # everything below, in order, then a smoke test; safe to re-run
+python scripts/prep_all.py --dry-run   # show what it would do
 ```
-Icechunk on Boreas is disabled (`enabled: false`): the repo can be written, but Icechunk's conditional read of its `repo` object fails against Boreas's 304 responses. Order matters: the Icechunk step reads the Lustre zarr copy, and kerchunk reads the netCDF copies. Each script takes `--only <case>` and `--overwrite`. Boreas writes use `prep.write_options.boreas` (an AWS profile, or `AWS_ACCESS_KEY_ID`/`AWS_SECRET_ACCESS_KEY`).
+`prep_all.py` runs these steps, which you can also run one at a time (each takes `--only <case>` and `--overwrite`):
+```bash
+python scripts/prep_copy_zarr.py       # ARCO subset: GCS -> Lustre, then Lustre -> Campaign, Boreas
+python scripts/prep_copy_icechunk.py   # Icechunk repos (zarr v3) built from the Lustre zarr copy -> Lustre, Campaign
+python scripts/prep_copy_netcdf.py     # d633000 rechunked to 1x721x1440 -> Lustre; then copied to Campaign, Boreas
+python scripts/prep_kerchunk.py        # one refs JSON per netCDF file, for Campaign / Lustre / Boreas
+python scripts/check_netcdf_chunks.py  # every staged netCDF file (and the TDS) has the target chunking
+```
+Everything is skipped if it is already staged. `prep_all.py` also replaces netCDF files that have the wrong chunking (for example the original files that used to sit on Lustre) and, if it changed any, regenerates the kerchunk refs, because refs for old files would point at the wrong bytes. Its last step reads one timestep from every case and checks they all return the same value. `--skip zarr icechunk` leaves steps out; `--overwrite` redoes everything.
+
+Icechunk on Boreas is disabled (`enabled: false`): the repo can be written, but Icechunk's conditional read of its `repo` object fails against Boreas's 304 responses. Order matters if you run the steps yourself: the Icechunk step reads the Lustre zarr copy, and kerchunk reads the netCDF copies. Boreas writes use `prep.write_options.boreas` (an AWS profile, or `AWS_ACCESS_KEY_ID`/`AWS_SECRET_ACCESS_KEY`).
 
 ## Run
 ```bash

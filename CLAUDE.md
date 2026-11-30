@@ -8,7 +8,7 @@ This project benchmarks how fast **ERA5 2m temperature** reads with xarray, comp
 | format \ platform | GCP (ARCO-ERA5) | Boreas (GDEX on-prem S3) | Campaign Store | Lustre | GDEX TDS |
 |---|---|---|---|---|---|
 | zarr     | original | copy of ARCO subset | copy of ARCO subset | copy of ARCO subset | – |
-| netCDF   | – | upload of d633000 files | d633000 original | copy of d633000 files | OPeNDAP |
+| netCDF   | – | upload of rechunked d633000 files | rechunked copy of d633000 files | rechunked copy of d633000 files | OPeNDAP (serves the Campaign copy) |
 | kerchunk | – | refs → Boreas netCDF | refs → campaign netCDF | refs → Lustre netCDF | – |
 | icechunk | – | disabled (Boreas 304 / Content-Length issue) | repo built from Lustre zarr copy | same | – |
 
@@ -35,6 +35,8 @@ Unverified values live in `config/sites.yaml` and are marked `# TODO(verify)`. A
 - TDS is benchmarked over **OPeNDAP** only.
 - GDEX publishes kerchunk refs for d633000, but not for 2m temperature, so we generate our own refs for the 2t files (`scripts/prep_kerchunk.py`).
 - Icechunk repos (zarr v3, ARCO chunking) live at `.../icechunk/era5_2t_202001-202002` on Lustre and Campaign. Boreas (`s3://gdex-data2/era5bench/icechunk/...`) is disabled: Icechunk's conditional GET of `repo` gets a 304 with a Content-Length that the Rust S3 client rejects. The ARCO store named `...zarr-v3` is actually zarr format 2.
+- netCDF copies (Lustre, Campaign scratch `.../data/netcdf`, Boreas `era5bench/netcdf_rechunked/`) are rechunked from the d633000 originals (kept as the disabled case `netcdf-source`) to 1×721×1440 to match the ARCO zarr; the published files are 27×139×277 (Jan) and 26×141×282 (Feb). kerchunk refs live in `kerchunk_rechunked/` dirs and must be regenerated whenever the netCDF files change.
+- The TDS serves anything under the exchange dir: `https://tds.gdex.ucar.edu/thredds/dodsC/files/exchange/benchmark_test/data/<subdir>/<file>` is `/glade/campaign/collections/gdex/data/exchange/benchmark_test/data/<subdir>/<file>`, so `netcdf-tds` reads the rechunked Campaign copies.
 - Workloads: open/metadata, single-time global field, point time series, regional mean, and `bulk_read` (one week, full grid) for sustained throughput.
 
 ## Coding conventions

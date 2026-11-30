@@ -56,14 +56,26 @@ cases:
     url: /lustre/desc1/gdex/work/rpconroy/benchmark/zarr/era5_2t_202001-202002.zarr
     variable: 2m_temperature
 
-  # ---------------- netCDF (d633000, NetCDF4; chunk shape differs between the monthly files) ------
+  # ---------------- netCDF (d633000 files) ----------------------------------------------------------
+  # The published files are NetCDF4 with 27x139x277 (January) and 26x141x282 (February) chunks. The Campaign,
+  # Lustre, Boreas and TDS cases below use copies REchunked to prep.netcdf_chunks (1x721x1440, like the ARCO
+  # zarr); the TDS serves the Campaign scratch copy. netcdf-source is the original, used as the prep source.
+  - name: netcdf-source
+    format: netcdf
+    platform: campaign
+    enabled: false   # prep source (read-only GDEX data, published chunking); enable to benchmark it as-is
+    variable: VAR_2T
+    urls:
+      - /glade/campaign/collections/gdex/data/d633000/e5.oper.an.sfc/202001/e5.oper.an.sfc.128_167_2t.ll025sc.2020010100_2020013123.nc
+      - /glade/campaign/collections/gdex/data/d633000/e5.oper.an.sfc/202002/e5.oper.an.sfc.128_167_2t.ll025sc.2020020100_2020022923.nc
+
   - name: netcdf-campaign
     format: netcdf
     platform: campaign
     variable: VAR_2T
     urls:
-      - /glade/campaign/collections/gdex/data/d633000/e5.oper.an.sfc/202001/e5.oper.an.sfc.128_167_2t.ll025sc.2020010100_2020013123.nc
-      - /glade/campaign/collections/gdex/data/d633000/e5.oper.an.sfc/202002/e5.oper.an.sfc.128_167_2t.ll025sc.2020020100_2020022923.nc
+      - /glade/campaign/collections/gdex/data/exchange/benchmark_test/data/netcdf/e5.oper.an.sfc.128_167_2t.ll025sc.2020010100_2020013123.nc
+      - /glade/campaign/collections/gdex/data/exchange/benchmark_test/data/netcdf/e5.oper.an.sfc.128_167_2t.ll025sc.2020020100_2020022923.nc
 
   - name: netcdf-lustre
     format: netcdf
@@ -78,28 +90,32 @@ cases:
     platform: boreas
     variable: VAR_2T
     urls:
-      - s3://gdex-data2/era5bench/netcdf/e5.oper.an.sfc.128_167_2t.ll025sc.2020010100_2020013123.nc
-      - s3://gdex-data2/era5bench/netcdf/e5.oper.an.sfc.128_167_2t.ll025sc.2020020100_2020022923.nc
+      - s3://gdex-data2/era5bench/netcdf_rechunked/e5.oper.an.sfc.128_167_2t.ll025sc.2020010100_2020013123.nc
+      - s3://gdex-data2/era5bench/netcdf_rechunked/e5.oper.an.sfc.128_167_2t.ll025sc.2020020100_2020022923.nc
     storage_options: *boreas_auth
     open_options: {cache_type: readahead, block_size: 8388608}
 
   - name: netcdf-tds
     format: netcdf
     platform: tds
+    # Serves the rechunked files on Campaign scratch (files/exchange/benchmark_test/data/netcdf), so it is
+    # chunk-matched too. Needs the TDS to have picked up the files after prep_copy_netcdf.py.
     # Shorter than run.timeout_s: from a laptop TDS took ~80 s to open and ~30 s per timestep, so the heavy
     # workloads may time out. A timed-out workload is not repeated.
     timeout_s: 900
     variable: VAR_2T
     engine: netcdf4   # OPeNDAP
     urls:
-      - https://tds.gdex.ucar.edu/thredds/dodsC/files/d633000/e5.oper.an.sfc/202001/e5.oper.an.sfc.128_167_2t.ll025sc.2020010100_2020013123.nc
-      - https://tds.gdex.ucar.edu/thredds/dodsC/files/d633000/e5.oper.an.sfc/202002/e5.oper.an.sfc.128_167_2t.ll025sc.2020020100_2020022923.nc
+      - https://tds.gdex.ucar.edu/thredds/dodsC/files/exchange/benchmark_test/data/netcdf/e5.oper.an.sfc.128_167_2t.ll025sc.2020010100_2020013123.nc
+      - https://tds.gdex.ucar.edu/thredds/dodsC/files/exchange/benchmark_test/data/netcdf/e5.oper.an.sfc.128_167_2t.ll025sc.2020020100_2020022923.nc
     # chunks: {time: 744, latitude: 721, longitude: 1440}   # optional: fewer, larger DAP requests
     notes: >-
       Default = dask on the native on-disk chunks, i.e. many small DAP requests. Large requests may
       hit the TDS OPeNDAP response-size limit. From a laptop: ~80 s to open per file, ~30 s per timestep.
 
   # ---------------- kerchunk (one refs JSON per netCDF file, in refs_dir) ----------------
+  # refs_dir names end in _rechunked on purpose: refs generated for the old chunking would silently
+  # describe the wrong byte ranges, and prep_kerchunk skips refs that already exist.
   # Not one combined store: the monthly files have different chunk shapes, which kerchunk cannot merge.
   # The per-file datasets are joined in xarray, outside the timed regions.
   - name: kerchunk-campaign
@@ -107,21 +123,21 @@ cases:
     platform: campaign
     variable: VAR_2T
     netcdf_case: netcdf-campaign
-    refs_dir: /glade/campaign/collections/gdex/data/exchange/benchmark_test/data/kerchunk/campaign
+    refs_dir: /glade/campaign/collections/gdex/data/exchange/benchmark_test/data/kerchunk_rechunked/campaign
 
   - name: kerchunk-lustre
     format: kerchunk
     platform: lustre
     variable: VAR_2T
     netcdf_case: netcdf-lustre
-    refs_dir: /lustre/desc1/gdex/work/rpconroy/benchmark/kerchunk/lustre
+    refs_dir: /lustre/desc1/gdex/work/rpconroy/benchmark/kerchunk_rechunked/lustre
 
   - name: kerchunk-boreas
     format: kerchunk
     platform: boreas
     variable: VAR_2T
     netcdf_case: netcdf-boreas
-    refs_dir: s3://gdex-data2/era5bench/kerchunk/boreas
+    refs_dir: s3://gdex-data2/era5bench/kerchunk_rechunked/boreas
     refs_storage_options: *boreas_auth
 
   # ---------------- icechunk (zarr v3 data model, ARCO chunking; needs the `icechunk` package) -------
@@ -152,8 +168,9 @@ prep:
   zarr_targets: [zarr-lustre, zarr-campaign, zarr-boreas]   # first is copied from GCS, the rest from it
   icechunk_source: zarr-lustre   # staged zarr copy (run prep_copy_zarr.py first)
   icechunk_targets: [icechunk-lustre, icechunk-campaign]   # icechunk-boreas disabled, see its case
-  netcdf_source: netcdf-campaign
-  netcdf_targets: [netcdf-lustre, netcdf-boreas]
+  netcdf_source: netcdf-source
+  netcdf_chunks: [1, 721, 1440]   # time, latitude, longitude: same as the ARCO zarr
+  netcdf_targets: [netcdf-lustre, netcdf-campaign, netcdf-boreas]   # first is rechunked from the source, the rest copied from it
   kerchunk_cases: [kerchunk-campaign, kerchunk-lustre, kerchunk-boreas]
   write_options:
     # Credentials for writing to Boreas: an AWS profile (in ~/.aws/credentials) or AWS_* env vars.

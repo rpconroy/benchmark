@@ -1,21 +1,35 @@
-"""Copy the d633000 netCDF files to Lustre and upload them to Boreas.
+"""Stage the d633000 netCDF files with the chunking in prep.netcdf_chunks (default: ARCO's 1x721x1440).
+
+The first target (a local one, Lustre) is rechunked from the source (the original GDEX files on Campaign).
+Later targets (Campaign scratch, Boreas) are copied or uploaded from that rechunked first target.
 
     python scripts/prep_copy_netcdf.py -c config/sites.yaml
+    python scripts/prep_copy_netcdf.py -c config/sites.yaml --only netcdf-boreas
+    python scripts/prep_copy_netcdf.py -c config/sites.yaml --replace-stale   # replace files that have the wrong chunking
+    python scripts/prep_copy_netcdf.py -c config/sites.yaml --overwrite        # redo everything
 """
 from _common import load_config, parser, write_options
 
-from era5bench.prep import copy_netcdf
+from era5bench.prep import copy_netcdf, rechunk_netcdf_case
 
 
 def main():
-    a = parser(__doc__).parse_args()
+    p = parser(__doc__)
+    p.add_argument("--replace-stale", action="store_true",
+                   help="replace existing rechunk targets whose chunking is wrong; files that are already right are kept")
+    a = p.parse_args()
     cfg = load_config(a.config)
     src = cfg.case(cfg.prep["netcdf_source"])
-    for name in cfg.prep["netcdf_targets"]:
-        if a.only and name not in a.only:
+    chunks = tuple(cfg.prep["netcdf_chunks"])  # (time, latitude, longitude)
+    targets = [cfg.case(n) for n in cfg.prep["netcdf_targets"]]
+    first = targets[0]
+    for i, dst in enumerate(targets):
+        if a.only and dst.name not in a.only:
             continue
-        dst = cfg.case(name)
-        copy_netcdf(src, dst, write_options=write_options(cfg, dst), overwrite=a.overwrite)
+        if i == 0:
+            rechunk_netcdf_case(src, dst, chunks, overwrite=a.overwrite, replace_stale=a.replace_stale)
+        else:
+            copy_netcdf(first, dst, write_options=write_options(cfg, dst), overwrite=a.overwrite)
 
 
 if __name__ == "__main__":

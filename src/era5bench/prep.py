@@ -117,6 +117,100 @@ def copy_icechunk(src: Case, dst: Case, time: tuple[str, str], *, write_options:
     print(f"[icechunk] committed {snapshot}")
 
 
+# Encoding keys carried over from the source file when rechunking (compression level, shuffle, ...).
+_NC_KEEP = {"zlib", "complevel", "shuffle", "fletcher32", "chunksizes", "contiguous", "dtype",
+            "compression", "compression_opts"}
+
+
+def netcdf_chunks(url: str, variable: str, storage_options: dict | None = None) -> tuple[int, ...] | None:
+    """On-disk chunk shape of ``variable`` in a netCDF4/HDF5 file (local path or fsspec URL), or None if contiguous."""
+    import h5py
+
+    if protocol_of(url) == "file":
+        with h5py.File(url, "r") as f:
+            return f[variable].chunks
+    with fsspec.open(url, "rb", **(storage_options or {})) as fh, h5py.File(fh, "r") as f:
+        return f[variable].chunks
+
+
+def parse_das_chunks(das: str, variable: str) -> tuple[int, ...] | None:
+    """``_ChunkSizes`` of ``variable`` from an OPeNDAP .das document, or None if it isn't listed."""
+    import re
+
+    m = re.search(r"\b" + re.escape(variable) + r"\s*\{(.*?)\n\s*\}", das, flags=re.S)
+    c = re.search(r"_ChunkSizes\s+([0-9,\s]+);", m.group(1)) if m else None
+    return tuple(int(x) for x in c.group(1).replace(",", " ").split()) if c else None
+
+
+def dap_chunks(url: str, variable: str, timeout: float = 60) -> tuple[int, ...] | None:
+    """On-disk chunk shape of ``variable`` as the THREDDS server reports it (reads only ``<url>.das``)."""
+    import urllib.request
+
+    with urllib.request.urlopen(url + ".das", timeout=timeout) as r:
+        return parse_das_chunks(r.read().decode("utf-8", "replace"), variable)
+
+
+def rechunk_netcdf(src: str, dst: str, variable: str, chunks: tuple[int, ...], *, overwrite: bool = False,
+                   replace_stale: bool = False, workers: int = 4) -> None:
+    """Write ``src`` to ``dst`` with ``variable`` chunked as ``chunks``; everything else is copied unchanged.
+
+    Raw values and attributes are copied as stored (no CF decoding), and the source's compression level and
+    shuffle are kept. The file is written to ``dst + '.tmp'`` and moved into place, so a failed run never
+    leaves a partial file at ``dst``. An existing ``dst`` that already has the target chunking is skipped;
+    one with different chunking ("stale") is replaced only with ``replace_stale`` (stale files only) or
+    ``overwrite`` (everything), and is otherwise an error.
+    """
+    import dask
+
+    chunks = tuple(int(c) for c in chunks)
+    if Path(dst).exists():
+        have = netcdf_chunks(dst, variable)
+        if have == chunks and not overwrite:
+            print(f"[skip] {dst} already has chunks {chunks}")
+            return
+        if not (overwrite or replace_stale):
+            raise RuntimeError(f"{dst} exists with chunks {have}, not {chunks}; pass --replace-stale (or "
+                               f"--overwrite) to replace it")
+        print(f"[stale] {dst} has chunks {have}; replacing")
+    Path(dst).parent.mkdir(parents=True, exist_ok=True)
+    tmp = dst + ".tmp"
+    print(f"[rechunk] {src} -> {dst}  chunks={chunks}")
+    try:
+        # Read blocks of whole global fields so every output chunk is written once, whole (no partial-chunk
+        # read-modify-write); a handful of 24-step blocks keeps memory to a few hundred MB.
+        block = {d: -1 for d in ("latitude", "longitude")} | {"time": 24}
+        with xr.open_dataset(src, engine="h5netcdf", decode_times=False, mask_and_scale=False,
+                             chunks=block) as ds:
+            enc = {}
+            for name, v in ds.variables.items():
+                e = {k: val for k, val in v.encoding.items() if k in _NC_KEEP}
+                if name == variable:
+                    e["chunksizes"], e["contiguous"] = chunks, False
+                enc[name] = e
+            with dask.config.set(scheduler="threads", num_workers=workers):
+                ds.to_netcdf(tmp, engine="h5netcdf", encoding=enc)
+        got = netcdf_chunks(tmp, variable)
+        if got != chunks:
+            raise RuntimeError(f"rechunked file has chunks {got}, expected {chunks}")
+        os.replace(tmp, dst)
+    finally:
+        if Path(tmp).exists():
+            Path(tmp).unlink()
+
+
+def rechunk_netcdf_case(src: Case, dst: Case, chunks: tuple[int, ...], *, overwrite: bool = False,
+                        replace_stale: bool = False) -> None:
+    """Rechunk every file of ``src`` into ``dst`` (matched by file name). ``dst`` must be on a local file system."""
+    by_name = {os.path.basename(u): u for u in src.urls}
+    for d in dst.urls:
+        if protocol_of(d) != "file":
+            raise ValueError(f"{dst.name}: rechunking writes locally; copy to {d} from a local rechunked case instead")
+        name = os.path.basename(d)
+        if name not in by_name:
+            raise ValueError(f"{dst.name}: {name} has no matching file in {src.name}")
+        rechunk_netcdf(by_name[name], d, src.variable, chunks, overwrite=overwrite, replace_stale=replace_stale)
+
+
 def copy_netcdf(src: Case, dst: Case, *, write_options: dict | None = None, overwrite: bool = False) -> None:
     """Copy src.urls -> dst.urls, matched by basename. Local copy or upload to object storage."""
     by_name = {os.path.basename(u): u for u in src.urls}
