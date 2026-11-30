@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 import os
 import shutil
+import warnings
 from pathlib import Path
 from typing import Any
 
@@ -241,8 +242,8 @@ def build_single_refs(nc_url: str, storage_options: dict | None = None, *, inlin
     """kerchunk references for ONE netCDF file (HDF5). Files are not combined; see ``openers.kerchunk_ref_pairs``.
 
     Nothing is inlined by default: VirtualiZarr, which builds the icechunk-virtual repos from these refs, cannot
-    read refs that contain inlined data. The real coordinate arrays are larger than kerchunk's usual 300-byte
-    threshold anyway, so this should not change the kerchunk benchmark.
+    read refs that contain inlined data, even for variables it then loads. The real coordinate arrays are larger
+    than kerchunk's usual 300-byte threshold, so this gives the same refs on the real files.
     """
     from kerchunk.hdf import SingleHdf5ToZarr
 
@@ -280,11 +281,22 @@ def build_virtual_icechunk(kc: Case, dst: Case, cfg: Config, *, overwrite: bool 
     registry = ObjectStoreRegistry({"file://": LocalStore(prefix="/")})
     parser = KerchunkJSONParser(fs_root="file://")
     print(f"[virtual] {len(refs)} kerchunk refs ({kc.name}) -> {dst.url}")
+    def open_virtual(ref: str) -> xr.Dataset:
+        url = f"file://{os.path.abspath(ref)}"
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", UserWarning)  # this pass only lists the variable names
+            names = list(vz.open_virtual_dataset(url=url, registry=registry, parser=parser).variables)
+        # Only the benchmark variable stays virtual. Everything else is tiny, so it is loaded: helper variables
+        # on the unlimited time dimension (utc_date) are stored with a chunk length (1024) larger than the
+        # array and cannot be concatenated as virtual references.
+        return vz.open_virtual_dataset(url=url, registry=registry, parser=parser,
+                                       loadable_variables=[n for n in names if n != kc.variable])
+
     try:
-        vds = [vz.open_virtual_dataset(url=f"file://{os.path.abspath(r)}", registry=registry, parser=parser) for r in refs]
+        vds = [open_virtual(r) for r in refs]
         vcat = vds[0] if len(vds) == 1 else xr.concat(vds, dim="time", coords="minimal", compat="override",
                                                       combine_attrs="override")
-    except NotImplementedError as e:  # VirtualiZarr cannot read inlined data
+    except NotImplementedError as e:  # VirtualiZarr cannot keep inlined data as virtual chunks
         raise RuntimeError(f"the kerchunk refs contain inlined data, which VirtualiZarr cannot read; regenerate "
                            f"them with `prep_kerchunk.py --overwrite` ({e})") from e
     except ValueError as e:

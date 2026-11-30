@@ -34,10 +34,14 @@ def _originals(tmp_path):
     (tmp_path / "orig").mkdir()
     for i, cs in enumerate([(12, 20, 40), (8, 24, 36)]):  # different chunk shapes, like d633000
         p = str(tmp_path / "orig" / f"f{i}.nc")
-        ds.isel(time=slice(24 * i, 24 * i + 24)).to_netcdf(
-            p, engine="h5netcdf",
+        part = ds.isel(time=slice(24 * i, 24 * i + 24))
+        # Like d633000: a helper variable along an UNLIMITED time dimension (stored with chunk length 1024 > 24).
+        part = part.assign(utc_date=("time", (2020010100 + np.arange(24 * i, 24 * i + 24)).astype("i4")))
+        part.to_netcdf(
+            p, engine="h5netcdf", unlimited_dims=["time"],
             encoding={"VAR_2T": {"zlib": True, "shuffle": True, "chunksizes": cs},
-                      "time": {"units": "hours since 1900-01-01 00:00:00"}})
+                      "time": {"units": "hours since 1900-01-01 00:00:00", "chunksizes": (1024,)},
+                      "utc_date": {"chunksizes": (1024,)}})
         out.append(p)
     return out
 
@@ -102,9 +106,21 @@ def test_unrechunked_files_fail_with_a_clear_message(tmp_path):
 
 
 def test_inlined_refs_fail_with_a_clear_message(tmp_path):
-    cfg, _ = _setup(tmp_path, inline_threshold=300)  # the tiny test arrays are under 300 bytes, so they inline
+    cfg, _ = _setup(tmp_path, inline_threshold=1000)  # inlines the small coordinate arrays
     with pytest.raises(RuntimeError, match="inlined data"):
         build_virtual_icechunk(cfg.case("k"), cfg.case("iv"), cfg)
+
+
+def test_helper_variable_on_the_unlimited_dimension_is_loaded_not_virtual(tmp_path):
+    """utc_date has chunk length 1024 > its length (as in d633000) and cannot be concatenated as references, so it
+    is loaded into the repo; only VAR_2T stays virtual."""
+    from era5bench.openers import open_icechunk_case
+
+    cfg, _ = _setup(tmp_path)
+    build_virtual_icechunk(cfg.case("k"), cfg.case("iv"), cfg)
+    ds = open_icechunk_case(cfg.case("iv"), cfg)
+    assert ds["utc_date"].shape == (48,)
+    assert ds["utc_date"].values[0] == 2020010100 and ds["utc_date"].values[-1] == 2020010147
 
 
 def test_missing_refs_say_to_run_prep_kerchunk(tmp_path):
