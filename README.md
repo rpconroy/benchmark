@@ -44,6 +44,8 @@ Icechunk on Boreas is disabled (`enabled: false`): the repo can be written, but 
 ```bash
 python -m era5bench.runner -c config/sites.yaml --dry-run           # show the matrix
 qsub scripts/run_casper.pbs                                         # full run (5 repeats)
+# If `conda activate era5bench` can't find the env by name, pass its path:
+#   qsub -v ERA5BENCH_ENV=/glade/work/<you>/conda-envs/era5bench scripts/run_casper.pbs
 qsub -v ARGS="--cases zarr-lustre kerchunk-lustre --repeats 2" scripts/run_casper.pbs
 python -m era5bench.results results/sites_*.csv [--warm-only] [--metric read_s]
 python -m era5bench.results results/sites_*.csv --plot [DIR] [--theme dark]      # PNG charts (default results/plots)

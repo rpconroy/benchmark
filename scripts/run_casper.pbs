@@ -13,7 +13,11 @@ set -euo pipefail
 cd "${PBS_O_WORKDIR:-$(dirname "$0")/..}"
 
 module load conda
-conda activate era5bench
+# By name if the env is in a default conda location; otherwise pass its full path, e.g.
+#   ERA5BENCH_ENV=/glade/work/<you>/conda-envs/era5bench bash scripts/run_casper.pbs
+#   qsub -v ERA5BENCH_ENV=/glade/work/<you>/conda-envs/era5bench scripts/run_casper.pbs
+conda activate "${ERA5BENCH_ENV:-era5bench}"
+echo "python=$(which python)"
 
 echo "host=$(hostname) job=${PBS_JOBID:-none} start=$(date -Is)"
 python -m era5bench.runner -c config/sites.yaml ${ARGS:-}
