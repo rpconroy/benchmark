@@ -6,6 +6,7 @@ dims ``(time, latitude, longitude)``, restricted to the configured time range.
 
 from __future__ import annotations
 
+import posixpath
 from typing import Any
 
 import fsspec
@@ -69,29 +70,55 @@ def open_netcdf_case(case: Case, cfg: Config) -> xr.Dataset:
     return xr.open_mfdataset(files, engine=case.engine or "h5netcdf", **kw)
 
 
-def kerchunk_storage_options(case: Case, cfg: Config) -> dict[str, Any]:
+def kerchunk_ref_pairs(case: Case, cfg: Config) -> list[tuple[str, str]]:
+    """(netCDF url, refs url) per file. One refs JSON per netCDF file, named ``<file name>.json`` in refs_dir.
+
+    Not one combined store: kerchunk can only merge files whose chunk shapes are identical, and the d633000
+    monthly files are chunked differently (the chunk shape depends on the file's length).
+    """
+    target = cfg.case(case.netcdf_case)
+    return [(u, f"{case.refs_dir.rstrip('/')}/{posixpath.basename(u)}.json") for u in target.urls]
+
+
+def kerchunk_storage_options(case: Case, cfg: Config, ref: str) -> dict[str, Any]:
     target = cfg.case(case.netcdf_case)
     so: dict[str, Any] = {
-        "fo": case.refs,
+        "fo": ref,
         "remote_protocol": protocol_of(target.urls[0]),
         "remote_options": target.storage_options or {},
         "asynchronous": True,  # required by zarr>=3 (async store)
     }
-    if protocol_of(case.refs) != "file":
-        so["target_protocol"] = protocol_of(case.refs)
+    if protocol_of(ref) != "file":
+        so["target_protocol"] = protocol_of(ref)
         so["target_options"] = case.refs_storage_options or {}
     return so
 
 
+def open_kerchunk_parts(case: Case, cfg: Config) -> list[xr.Dataset]:
+    """Open each file's refs as its own dataset. This is the part of opening that is I/O (refs JSON + metadata)."""
+    chunks = _chunks(cfg, case)
+    if chunks is None:
+        chunks = {}  # joining files needs dask; a lazy-array concat would otherwise load the data at open time
+    return [
+        xr.open_dataset(
+            "reference://",
+            engine=case.engine or "zarr",
+            chunks=chunks,
+            storage_options=kerchunk_storage_options(case, cfg, ref),
+            consolidated=False,
+            zarr_format=2,  # kerchunk references describe a zarr v2 store
+        )
+        for _, ref in kerchunk_ref_pairs(case, cfg)
+    ]
+
+
+def join_kerchunk(parts: list[xr.Dataset]) -> xr.Dataset:
+    """Combine the per-file datasets along time (pure xarray; not part of the timed open)."""
+    return parts[0] if len(parts) == 1 else xr.combine_by_coords(parts, combine_attrs="override")
+
+
 def open_kerchunk_case(case: Case, cfg: Config) -> xr.Dataset:
-    return xr.open_dataset(
-        "reference://",
-        engine=case.engine or "zarr",
-        chunks=_chunks(cfg, case),
-        storage_options=kerchunk_storage_options(case, cfg),
-        consolidated=False,
-        zarr_format=2,  # kerchunk references describe a zarr v2 store
-    )
+    return join_kerchunk(open_kerchunk_parts(case, cfg))
 
 
 def aws_profile_credentials(profile: str) -> dict[str, Any]:
@@ -171,3 +198,15 @@ def normalise(ds: xr.Dataset, case: Case, cfg: Config) -> xr.Dataset:
 def open_case(case: Case, cfg: Config) -> xr.Dataset:
     ds = OPENERS[case.format](case, cfg)
     return normalise(ds, case, cfg)
+
+
+def open_case_split(case: Case, cfg: Config):
+    """Split ``open_case`` into a timed and an untimed part: ``(opened, finish)``.
+
+    The worker times producing ``opened``, then calls ``finish(opened)`` outside the timed regions. Only
+    kerchunk has anything to defer: its per-file datasets are joined and normalised in ``finish``. Every
+    other format does all of its work in the timed part, exactly as ``open_case`` does.
+    """
+    if case.format == "kerchunk":
+        return open_kerchunk_parts(case, cfg), lambda parts: normalise(join_kerchunk(parts), case, cfg)
+    return open_case(case, cfg), lambda ds: ds

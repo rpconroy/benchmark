@@ -10,7 +10,8 @@ import xarray as xr
 import yaml
 
 from era5bench.config import load_config
-from era5bench.prep import build_kerchunk_refs, copy_icechunk, write_refs
+from era5bench.openers import kerchunk_ref_pairs, open_kerchunk_parts
+from era5bench.prep import build_single_refs, copy_icechunk, write_refs
 from era5bench.runner import main as runner_main
 from era5bench.worker import measure
 from era5bench.workloads import WORKLOADS
@@ -40,8 +41,9 @@ def cfg(tmp_path_factory):
     nc = []
     for i, (_, day) in enumerate(ds.rename({"2m_temperature": "VAR_2T"}).groupby("time.dayofyear")):
         p = str(d / f"t{i}.nc")
-        day.to_netcdf(p, engine="h5netcdf",
-                      encoding={"VAR_2T": {"zlib": True, "chunksizes": (12, 20, 40)}})
+        # Different chunk shape per file, as in d633000: kerchunk cannot merge these into one store.
+        cs = (12, 20, 40) if i == 0 else (8, 24, 36)
+        day.to_netcdf(p, engine="h5netcdf", encoding={"VAR_2T": {"zlib": True, "chunksizes": cs}})
         nc.append(p)
 
     raw = {
@@ -54,7 +56,7 @@ def cfg(tmp_path_factory):
             {"name": "z", "format": "zarr", "platform": "t", "url": zpath, "variable": "2m_temperature"},
             {"name": "n", "format": "netcdf", "platform": "t", "urls": nc, "variable": "VAR_2T"},
             {"name": "k", "format": "kerchunk", "platform": "t", "netcdf_case": "n",
-             "refs": str(d / "refs.json"), "variable": "VAR_2T"},
+             "refs_dir": str(d / "refs"), "variable": "VAR_2T"},
         ],
     }
     if HAVE_ICECHUNK:
@@ -63,7 +65,8 @@ def cfg(tmp_path_factory):
     cpath = d / "cfg.yaml"
     cpath.write_text(yaml.safe_dump(raw))
     c = load_config(cpath)
-    write_refs(build_kerchunk_refs(c.case("k"), c), c.case("k").refs)
+    for nc_url, ref_url in kerchunk_ref_pairs(c.case("k"), c):
+        write_refs(build_single_refs(nc_url), ref_url)
     if HAVE_ICECHUNK:
         copy_icechunk(c.case("z"), c.case("i"), c.subset.time)
     return c
@@ -84,3 +87,11 @@ def test_runner_end_to_end(cfg, tmp_path):
     assert runner_main(["-c", str(cfg.path), "--workloads", "global_field", "-o", str(out)]) == 0
     df = pd.read_csv(out)
     assert len(df) == len(cfg.cases) and (df["status"] == "ok").all()
+
+
+def test_kerchunk_one_store_per_file_and_join_untimed(cfg):
+    assert len(open_kerchunk_parts(cfg.case("k"), cfg)) == 2  # not one combined store
+    for name in cfg.cases:
+        r = measure(cfg, name, "global_field")
+        assert r["status"] == "ok" and r["assemble_s"] >= 0
+        assert r["total_s"] == pytest.approx(r["open_s"] + r["read_s"])  # the join is in neither

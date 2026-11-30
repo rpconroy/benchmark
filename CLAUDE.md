@@ -42,7 +42,7 @@ Unverified values live in `config/sites.yaml` and are marked `# TODO(verify)`. A
   - zarr → `engine="zarr"`
   - local or S3 netCDF → `engine="h5netcdf"`
   - OPeNDAP → `engine="netcdf4"`
-  - kerchunk → `engine="zarr"` on `reference://` with `storage_options={"fo": ...}`
+  - kerchunk → `engine="zarr"` on `reference://` with `storage_options={"fo": ...}`, one refs file per netCDF file (chunk shapes differ between files, so they can't be merged); the per-file datasets are joined in xarray, outside the timed regions (`assemble_s`), using dask
   - icechunk → `engine="zarr"` on the read-only session store of `icechunk.Repository.open(...)` (zarr v3, `consolidated=False`)
 - All site-specific values come from `config/*.yaml`. Never hard-code paths or URLs in `src/`.
 - Every case must normalise to the variable name `t2m` with dims `(time, latitude, longitude)`, so all cases run the same workload code.

@@ -143,30 +143,13 @@ def copy_netcdf(src: Case, dst: Case, *, write_options: dict | None = None, over
             fs.put_file(s, d)
 
 
-def build_kerchunk_refs(case: Case, cfg: Config, *, inline_threshold: int = 300) -> dict[str, Any]:
-    """Generate combined kerchunk refs for the netCDF files of ``case.netcdf_case``."""
-    from kerchunk.combine import MultiZarrToZarr
+def build_single_refs(nc_url: str, storage_options: dict | None = None, *, inline_threshold: int = 300) -> dict[str, Any]:
+    """kerchunk references for ONE netCDF file (HDF5). Files are not combined; see ``openers.kerchunk_ref_pairs``."""
     from kerchunk.hdf import SingleHdf5ToZarr
 
-    target = cfg.case(case.netcdf_case)
-    proto = protocol_of(target.urls[0])
-    so = target.storage_options or {}
-    singles = []
-    for u in target.urls:
-        print(f"[refs] scanning {u}")
-        with fsspec.open(u, "rb", **so) as f:
-            singles.append(SingleHdf5ToZarr(f, u, inline_threshold=inline_threshold).translate())
-    if len(singles) == 1:
-        return singles[0]
-    mzz = MultiZarrToZarr(
-        singles,
-        remote_protocol=proto,
-        remote_options=so,
-        concat_dims=["time"],
-        identical_dims=["latitude", "longitude"],
-        coo_map={"time": "cf:time"},  # decode CF time, so files with different epochs concat correctly
-    )
-    return mzz.translate()
+    print(f"[refs] scanning {nc_url}")
+    with fsspec.open(nc_url, "rb", **(storage_options or {})) as f:
+        return SingleHdf5ToZarr(f, nc_url, inline_threshold=inline_threshold).translate()
 
 
 def write_refs(refs: dict, url: str, storage_options: dict | None = None) -> None:

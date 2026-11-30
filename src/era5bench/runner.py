@@ -27,7 +27,7 @@ from .workloads import WORKLOADS
 
 FIELDS = [
     "timestamp", "host", "pbs_jobid", "config", "case", "format", "platform", "workload",
-    "repeat", "cold", "status", "open_s", "read_s", "total_s", "check", "nbytes", "ntime",
+    "repeat", "cold", "status", "open_s", "read_s", "total_s", "assemble_s", "check", "nbytes", "ntime",
     "dask_chunks", "dask_scheduler", "error",
 ]
 

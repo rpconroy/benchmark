@@ -27,10 +27,10 @@ class Case:
     platform: str
     variable: str
     enabled: bool = True
-    # zarr/icechunk: single store/repo url or path. netcdf: list of files/urls. kerchunk: refs file.
+    # zarr/icechunk: single store/repo url or path. netcdf: list of files/urls. kerchunk: refs_dir.
     url: str | None = None
     urls: list[str] = field(default_factory=list)
-    refs: str | None = None
+    refs_dir: str | None = None  # kerchunk: directory holding one refs JSON per netCDF file
     netcdf_case: str | None = None  # kerchunk: which netcdf case the refs point at
     engine: str | None = None  # override the default engine for the format
     chunks: Any = "default"  # per-case override of dask.chunks (e.g. bigger requests for OPeNDAP)
@@ -84,8 +84,8 @@ def load_config(path: str | Path) -> Config:
         if case.format == "netcdf" and not case.urls:
             raise ValueError(f"netcdf case {case.name} needs `urls`")
         if case.format == "kerchunk":
-            if not case.refs or not case.netcdf_case:
-                raise ValueError(f"kerchunk case {case.name} needs `refs` and `netcdf_case`")
+            if not case.refs_dir or not case.netcdf_case:
+                raise ValueError(f"kerchunk case {case.name} needs `refs_dir` and `netcdf_case`")
             if case.netcdf_case not in cases:
                 raise ValueError(f"kerchunk case {case.name}: unknown netcdf_case {case.netcdf_case}")
 

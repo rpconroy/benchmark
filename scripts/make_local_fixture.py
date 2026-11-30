@@ -12,7 +12,8 @@ from pathlib import Path
 import xarray as xr
 from _common import load_config, parser
 
-from era5bench.prep import build_kerchunk_refs, copy_icechunk, copy_zarr, write_refs
+from era5bench.openers import kerchunk_ref_pairs
+from era5bench.prep import build_single_refs, copy_icechunk, copy_zarr, write_refs
 
 
 def main():
@@ -27,20 +28,23 @@ def main():
     nc = cfg.case("netcdf-local")
     ds = xr.open_dataset(zdst.url, engine="zarr", chunks=None)
     da = ds[zdst.variable].rename("VAR_2T")
-    for path, (_, day) in zip(nc.urls, da.groupby("time.dayofyear")):
+    for i, (path, (_, day)) in enumerate(zip(nc.urls, da.groupby("time.dayofyear"))):
         path = Path(path)
         if path.exists() and not a.overwrite:
             print(f"[skip] {path}")
             continue
         path.parent.mkdir(parents=True, exist_ok=True)
         enc = {"VAR_2T": {"zlib": True, "complevel": 1, "shuffle": True,
-                          "chunksizes": (min(27, day.sizes["time"]), 139, 277)}}
+                          # alternate the chunk shape per file, like d633000 (chunk shape depends on file length)
+                          "chunksizes": (min(24, day.sizes["time"]), 139, 277) if i % 2 == 0
+                          else (min(12, day.sizes["time"]), 141, 282)}}
         day.to_dataset().to_netcdf(path, engine="h5netcdf", encoding=enc)
         print(f"[nc  ] wrote {path}")
 
     kc = cfg.case("kerchunk-local")
-    if not Path(kc.refs).exists() or a.overwrite:
-        write_refs(build_kerchunk_refs(kc, cfg), kc.refs)
+    for nc_url, ref_url in kerchunk_ref_pairs(kc, cfg):
+        if not Path(ref_url).exists() or a.overwrite:
+            write_refs(build_single_refs(nc_url), ref_url)
 
     copy_icechunk(zdst, cfg.case("icechunk-local"), cfg.subset.time, overwrite=a.overwrite)
 

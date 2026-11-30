@@ -56,7 +56,7 @@ cases:
     url: /lustre/desc1/gdex/work/rpconroy/benchmark/zarr/era5_2t_202001-202002.zarr
     variable: 2m_temperature
 
-  # ---------------- netCDF (d633000, NetCDF4 chunks 27x139x277) -------------------------
+  # ---------------- netCDF (d633000, NetCDF4; chunk shape differs between the monthly files) ------
   - name: netcdf-campaign
     format: netcdf
     platform: campaign
@@ -93,30 +93,32 @@ cases:
       - https://tds.gdex.ucar.edu/thredds/dodsC/files/d633000/e5.oper.an.sfc/202002/e5.oper.an.sfc.128_167_2t.ll025sc.2020020100_2020022923.nc
     # chunks: {time: 744, latitude: 721, longitude: 1440}   # optional: fewer, larger DAP requests
     notes: >-
-      Default = dask on the native 27x139x277 chunks, i.e. many small DAP requests. Large requests may
+      Default = dask on the native on-disk chunks, i.e. many small DAP requests. Large requests may
       hit the TDS OPeNDAP response-size limit. From a laptop: ~80 s to open per file, ~30 s per timestep.
 
-  # ---------------- kerchunk (refs -> the netCDF files above) ---------------------------
+  # ---------------- kerchunk (one refs JSON per netCDF file, in refs_dir) ----------------
+  # Not one combined store: the monthly files have different chunk shapes, which kerchunk cannot merge.
+  # The per-file datasets are joined in xarray, outside the timed regions.
   - name: kerchunk-campaign
     format: kerchunk
     platform: campaign
     variable: VAR_2T
     netcdf_case: netcdf-campaign
-    refs: /glade/campaign/collections/gdex/data/exchange/benchmark_test/data/kerchunk/era5_2t_202001-202002.campaign.json
+    refs_dir: /glade/campaign/collections/gdex/data/exchange/benchmark_test/data/kerchunk/campaign
 
   - name: kerchunk-lustre
     format: kerchunk
     platform: lustre
     variable: VAR_2T
     netcdf_case: netcdf-lustre
-    refs: /lustre/desc1/gdex/work/rpconroy/benchmark/kerchunk/era5_2t_202001-202002.lustre.json
+    refs_dir: /lustre/desc1/gdex/work/rpconroy/benchmark/kerchunk/lustre
 
   - name: kerchunk-boreas
     format: kerchunk
     platform: boreas
     variable: VAR_2T
     netcdf_case: netcdf-boreas
-    refs: s3://gdex-data2/era5bench/kerchunk/era5_2t_202001-202002.boreas.json
+    refs_dir: s3://gdex-data2/era5bench/kerchunk/boreas
     refs_storage_options: *boreas_auth
 
   # ---------------- icechunk (zarr v3 data model, ARCO chunking; needs the `icechunk` package) -------

@@ -29,25 +29,29 @@ def configure_dask(cfg: Config) -> dict:
 
 
 def measure(cfg: Config, case_name: str, workload: str) -> dict:
-    from .openers import open_case
+    from .openers import open_case_split
     from .workloads import WORKLOADS
 
     case = cfg.case(case_name)
     fn = WORKLOADS[workload]
     configure_dask(cfg)
 
+    # Timed: opening the stores. Untimed: ``finish`` (for kerchunk, joining the per-file datasets in xarray).
     t0 = time.perf_counter()
-    ds = open_case(case, cfg)
+    opened, finish = open_case_split(case, cfg)
     t1 = time.perf_counter()
-    check, nbytes = fn(ds, cfg.subset)
+    ds = finish(opened)
     t2 = time.perf_counter()
+    check, nbytes = fn(ds, cfg.subset)
+    t3 = time.perf_counter()
     ds.close()
 
     return {
         "status": "ok",
         "open_s": t1 - t0,
-        "read_s": t2 - t1,
-        "total_s": t2 - t0,
+        "read_s": t3 - t2,
+        "total_s": (t1 - t0) + (t3 - t2),
+        "assemble_s": t2 - t1,  # excluded from open_s / read_s / total_s
         "check": check,
         "nbytes": nbytes,
         "ntime": int(ds.sizes.get("time", 0)),

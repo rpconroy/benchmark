@@ -8,8 +8,8 @@ The test subset is **ERA5 2 m temperature, 2020-01-01 → 2020-02-29** (1440 hou
 | | GCP | Boreas | Campaign | Lustre | TDS |
 |---|---|---|---|---|---|
 | **zarr** (ARCO chunks 1×721×1440, blosc-lz4) | ARCO original | copy | copy | copy | – |
-| **netCDF** (d633000, chunks 27×139×277, zlib) | – | upload | original | copy | OPeNDAP |
-| **kerchunk** (refs → netCDF) | – | ✓ | ✓ | ✓ | – |
+| **netCDF** (d633000, zlib; chunk shape differs between the monthly files) | – | upload | original | copy | OPeNDAP |
+| **kerchunk** (one refs file per netCDF file) | – | ✓ | ✓ | ✓ | – |
 | **icechunk** (zarr v3 data model, ARCO chunks, blosc-lz4) | – | disabled (see below) | ✓ | ✓ | – |
 
 Workloads:
@@ -36,7 +36,7 @@ Check any remaining `TODO(verify)` entries in `config/sites.yaml` and the wallti
 python scripts/prep_copy_zarr.py    # ARCO subset -> Lustre, then Lustre -> Campaign, Boreas
 python scripts/prep_copy_icechunk.py # Icechunk repos (zarr v3) built from the Lustre zarr copy -> Lustre, Campaign
 python scripts/prep_copy_netcdf.py  # d633000 files -> Lustre, Boreas
-python scripts/prep_kerchunk.py     # refs for campaign / lustre / boreas netCDF
+python scripts/prep_kerchunk.py     # one refs JSON per netCDF file, for Campaign / Lustre / Boreas
 ```
 Icechunk on Boreas is disabled (`enabled: false`): the repo can be written, but Icechunk's conditional read of its `repo` object fails against Boreas's 304 responses. Order matters: the Icechunk step reads the Lustre zarr copy, and kerchunk reads the netCDF copies. Each script takes `--only <case>` and `--overwrite`. Boreas writes use `prep.write_options.boreas` (an AWS profile, or `AWS_ACCESS_KEY_ID`/`AWS_SECRET_ACCESS_KEY`).
 
@@ -49,7 +49,7 @@ python -m era5bench.results results/sites_*.csv [--warm-only] [--metric read_s]
 python -m era5bench.results results/sites_*.csv --plot [DIR] [--theme dark]      # PNG charts (default results/plots)
 ```
 `--plot` writes `startup.png` (open time), `throughput.png` (`bulk_read` MB/s) and `read_times.png` (per access pattern): dot = median of warm repeats, line = min-max, diamond = first (cold) run, log axis, colour = platform.
-Each measurement runs in a fresh Python process and records `open_s`, `read_s` and `total_s`, plus a `check` value. The summary checks that every case reads identical numbers. Repeats are interleaved across cases, and repeat 0 is marked `cold`.
+Each measurement runs in a fresh Python process and records `open_s`, `read_s` and `total_s`, plus a `check` value. kerchunk opens one refs file per netCDF file (the monthly files have different chunk shapes, so kerchunk cannot merge them into one store) and joins the datasets in xarray. That join is timed separately as `assemble_s` and is not part of `open_s`, `read_s` or `total_s` (`total_s = open_s + read_s`). Because the join needs dask, the kerchunk cases use dask on the on-disk chunks, like the multi-file netCDF cases. The summary checks that every case reads identical numbers. Repeats are interleaved across cases, and repeat 0 is marked `cold`.
 
 **Caveat:** we can't drop the OS page cache without root, so warm repeats on Campaign and Lustre may be partly served from node memory. Compare `cold` against warm, or spread repeats across jobs and nodes.
 
