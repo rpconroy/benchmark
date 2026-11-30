@@ -82,11 +82,17 @@ def kerchunk_ref_pairs(case: Case, cfg: Config) -> list[tuple[str, str]]:
 
 def kerchunk_storage_options(case: Case, cfg: Config, ref: str) -> dict[str, Any]:
     target = cfg.case(case.netcdf_case)
+    remote_protocol = protocol_of(target.urls[0])
+    remote_options = dict(target.storage_options or {})
+    if remote_protocol != "file":
+        # The reference fs is async (required by zarr>=3) and needs its remote fs to be async too. Local files
+        # are wrapped automatically, but an async remote fs such as s3fs must be created that way.
+        remote_options["asynchronous"] = True
     so: dict[str, Any] = {
         "fo": ref,
-        "remote_protocol": protocol_of(target.urls[0]),
-        "remote_options": target.storage_options or {},
-        "asynchronous": True,  # required by zarr>=3 (async store)
+        "remote_protocol": remote_protocol,
+        "remote_options": remote_options,
+        "asynchronous": True,
     }
     if protocol_of(ref) != "file":
         so["target_protocol"] = protocol_of(ref)

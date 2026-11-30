@@ -10,7 +10,7 @@ import xarray as xr
 import yaml
 
 from era5bench.config import load_config
-from era5bench.openers import kerchunk_ref_pairs, open_kerchunk_parts
+from era5bench.openers import kerchunk_ref_pairs, kerchunk_storage_options, open_kerchunk_parts
 from era5bench.prep import build_single_refs, copy_icechunk, write_refs
 from era5bench.runner import main as runner_main
 from era5bench.worker import measure
@@ -95,3 +95,17 @@ def test_kerchunk_one_store_per_file_and_join_untimed(cfg):
         r = measure(cfg, name, "global_field")
         assert r["status"] == "ok" and r["assemble_s"] >= 0
         assert r["total_s"] == pytest.approx(r["open_s"] + r["read_s"])  # the join is in neither
+
+
+def test_kerchunk_remote_fs_async_only_for_remote_data(cfg):
+    """An s3 remote fs must be created async (fsspec's ReferenceFileSystem insists); local files must not be."""
+    from dataclasses import replace
+
+    local = kerchunk_storage_options(cfg.case("k"), cfg, "refs.json")
+    assert local["remote_protocol"] == "file" and "asynchronous" not in local["remote_options"]
+    remote_nc = replace(cfg.case("n"), urls=["s3://bucket/a.nc"], storage_options={"anon": True})
+    cfg2 = replace(cfg, cases={**cfg.cases, "n": remote_nc})
+    remote = kerchunk_storage_options(cfg2.case("k"), cfg2, "s3://bucket/refs/a.nc.json")
+    assert remote["remote_protocol"] == "s3"
+    assert remote["remote_options"] == {"anon": True, "asynchronous": True}
+    assert remote["target_protocol"] == "s3"
