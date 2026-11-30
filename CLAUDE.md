@@ -10,7 +10,7 @@ This project benchmarks how fast **ERA5 2m temperature** reads with xarray, comp
 | zarr     | original | copy of ARCO subset | copy of ARCO subset | copy of ARCO subset | – |
 | netCDF   | – | upload of d633000 files | d633000 original | copy of d633000 files | OPeNDAP |
 | kerchunk | – | refs → Boreas netCDF | refs → campaign netCDF | refs → Lustre netCDF | – |
-| icechunk | – | repo built from Lustre zarr copy | same | same | – |
+| icechunk | – | disabled (Boreas 304 / Content-Length issue) | repo built from Lustre zarr copy | same | – |
 
 Default test subset: `2m temperature`, **2020-01-01 → 2020-02-29**, hourly, 0.25°. Keep it at **two months or less** unless the user says otherwise.
 
@@ -34,7 +34,7 @@ Unverified values live in `config/sites.yaml` and are marked `# TODO(verify)`. A
 - Lustre work dir: `/lustre/desc1/gdex/work/rpconroy/benchmark`.
 - TDS is benchmarked over **OPeNDAP** only.
 - GDEX publishes kerchunk refs for d633000, but not for 2m temperature, so we generate our own refs for the 2t files (`scripts/prep_kerchunk.py`).
-- Icechunk repos (zarr v3, ARCO chunking) live at `.../icechunk/era5_2t_202001-202002` on Lustre, Campaign and Boreas (`s3://gdex-data2/era5bench/icechunk/...`). The ARCO store named `...zarr-v3` is actually zarr format 2.
+- Icechunk repos (zarr v3, ARCO chunking) live at `.../icechunk/era5_2t_202001-202002` on Lustre and Campaign. Boreas (`s3://gdex-data2/era5bench/icechunk/...`) is disabled: Icechunk's conditional GET of `repo` gets a 304 with a Content-Length that the Rust S3 client rejects. The ARCO store named `...zarr-v3` is actually zarr format 2.
 - Workloads: open/metadata, single-time global field, point time series, regional mean, and `bulk_read` (one week, full grid) for sustained throughput.
 
 ## Coding conventions

@@ -123,6 +123,7 @@ cases:
   - name: icechunk-boreas
     format: icechunk
     platform: boreas
+    enabled: false   # Boreas answers Icechunk's conditional GET of `repo` with a 304 that has a Content-Length; the Rust S3 client rejects it ("Invalid Content-Length: Expected N bytes but 0 bytes were received"). Re-enable once resolved.
     url: s3://gdex-data2/era5bench/icechunk/era5_2t_202001-202002
     variable: 2m_temperature
     # Icechunk's S3 client defaults to bucket.endpoint hostnames, which don't resolve on Boreas.
@@ -145,7 +146,7 @@ prep:
   zarr_source: zarr-gcp
   zarr_targets: [zarr-lustre, zarr-campaign, zarr-boreas]   # first is copied from GCS, the rest from it
   icechunk_source: zarr-lustre   # staged zarr copy (run prep_copy_zarr.py first)
-  icechunk_targets: [icechunk-lustre, icechunk-campaign, icechunk-boreas]
+  icechunk_targets: [icechunk-lustre, icechunk-campaign]   # icechunk-boreas disabled, see its case
   netcdf_source: netcdf-campaign
   netcdf_targets: [netcdf-lustre, netcdf-boreas]
   kerchunk_cases: [kerchunk-campaign, kerchunk-lustre, kerchunk-boreas]

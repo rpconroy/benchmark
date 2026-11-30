@@ -10,7 +10,7 @@ The test subset is **ERA5 2 m temperature, 2020-01-01 → 2020-02-29** (1440 hou
 | **zarr** (ARCO chunks 1×721×1440, blosc-lz4) | ARCO original | copy | copy | copy | – |
 | **netCDF** (d633000, chunks 27×139×277, zlib) | – | upload | original | copy | OPeNDAP |
 | **kerchunk** (refs → netCDF) | – | ✓ | ✓ | ✓ | – |
-| **icechunk** (zarr v3 data model, ARCO chunks, blosc-lz4) | – | ✓ | ✓ | ✓ | – |
+| **icechunk** (zarr v3 data model, ARCO chunks, blosc-lz4) | – | disabled (see below) | ✓ | ✓ | – |
 
 Workloads:
 - `open_only`: open the store and parse metadata.
@@ -34,11 +34,11 @@ Check any remaining `TODO(verify)` entries in `config/sites.yaml` and the wallti
 ## Stage data (one time, run from a Casper login or compute node)
 ```bash
 python scripts/prep_copy_zarr.py    # ARCO subset -> Lustre, then Lustre -> Campaign, Boreas
-python scripts/prep_copy_icechunk.py # Icechunk repos (zarr v3) built from the Lustre zarr copy -> Lustre, Campaign, Boreas
+python scripts/prep_copy_icechunk.py # Icechunk repos (zarr v3) built from the Lustre zarr copy -> Lustre, Campaign
 python scripts/prep_copy_netcdf.py  # d633000 files -> Lustre, Boreas
 python scripts/prep_kerchunk.py     # refs for campaign / lustre / boreas netCDF
 ```
-Order matters: the Icechunk step reads the Lustre zarr copy, and kerchunk reads the netCDF copies. Each script takes `--only <case>` and `--overwrite`. Boreas writes use `prep.write_options.boreas` (an AWS profile, or `AWS_ACCESS_KEY_ID`/`AWS_SECRET_ACCESS_KEY`).
+Icechunk on Boreas is disabled (`enabled: false`): the repo can be written, but Icechunk's conditional read of its `repo` object fails against Boreas's 304 responses. Order matters: the Icechunk step reads the Lustre zarr copy, and kerchunk reads the netCDF copies. Each script takes `--only <case>` and `--overwrite`. Boreas writes use `prep.write_options.boreas` (an AWS profile, or `AWS_ACCESS_KEY_ID`/`AWS_SECRET_ACCESS_KEY`).
 
 ## Run
 ```bash
