@@ -124,7 +124,8 @@ cases:
     platform: boreas
     url: s3://gdex-data2/era5bench/icechunk/era5_2t_202001-202002
     variable: 2m_temperature
-    storage_options: *boreas_auth
+    # Icechunk's S3 client defaults to bucket.endpoint hostnames, which don't resolve on Boreas.
+    storage_options: {<<: *boreas_auth, force_path_style: true}
 
   - name: icechunk-campaign
     format: icechunk
