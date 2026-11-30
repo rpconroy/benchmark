@@ -17,6 +17,7 @@ Workloads:
 - `global_field`: one timestep over the full grid.
 - `point_series`: Boulder, all timesteps.
 - `regional_mean`: CONUS box, all timesteps, reduced to a mean.
+- `bulk_read`: sustained throughput. Every point of one week (`subset.bulk_time`), full grid, read in bounded-memory blocks. Reports MB/s of decompressed data, so it is comparable across formats (the other workloads return small results, so their `nbytes` is not storage throughput).
 
 The zarr and netCDF files differ in chunking. A point series on ARCO's time=1 chunks reads every chunk in the time range, so per-format results reflect chunk layout as well as storage speed.
 
@@ -45,7 +46,9 @@ python -m era5bench.runner -c config/sites.yaml --dry-run           # show the m
 qsub scripts/run_casper.pbs                                         # full run (5 repeats)
 qsub -v ARGS="--cases zarr-lustre kerchunk-lustre --repeats 2" scripts/run_casper.pbs
 python -m era5bench.results results/sites_*.csv [--warm-only] [--metric read_s]
+python -m era5bench.results results/sites_*.csv --plot [DIR] [--theme dark]      # PNG charts (default results/plots)
 ```
+`--plot` writes `startup.png` (open time), `throughput.png` (`bulk_read` MB/s) and `read_times.png` (per access pattern): dot = median of warm repeats, line = min-max, diamond = first (cold) run, log axis, colour = platform.
 Each measurement runs in a fresh Python process and records `open_s`, `read_s` and `total_s`, plus a `check` value. The summary checks that every case reads identical numbers. Repeats are interleaved across cases, and repeat 0 is marked `cold`.
 
 **Caveat:** we can't drop the OS page cache without root, so warm repeats on Campaign and Lustre may be partly served from node memory. Compare `cold` against warm, or spread repeats across jobs and nodes.

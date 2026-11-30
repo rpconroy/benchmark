@@ -8,6 +8,7 @@ dependencies:
   - dask
   - numpy
   - pandas
+  - matplotlib
   - netcdf4
   - h5netcdf
   - h5py

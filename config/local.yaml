@@ -10,7 +10,7 @@ dask: {chunks: null, scheduler: threads, num_workers: 4}
 run:
   repeats: 2
   timeout_s: 600
-  workloads: [open_only, global_field, point_series, regional_mean]
+  workloads: [open_only, global_field, point_series, regional_mean, bulk_read]
 
 cases:
   - name: zarr-gcp

@@ -17,6 +17,7 @@ class Subset:
     global_field_time: str
     point: dict[str, float]  # {"latitude": .., "longitude": ..}
     box: dict[str, list[float]]  # {"latitude": [a, b], "longitude": [a, b]}
+    bulk_time: tuple[str, str] | None = None  # bulk_read window; None -> first 168 timesteps
 
 
 @dataclass
@@ -65,6 +66,7 @@ def load_config(path: str | Path) -> Config:
         global_field_time=str(s["global_field_time"]),
         point={k: float(v) for k, v in s["point"].items()},
         box={k: [float(x) for x in v] for k, v in s["box"].items()},
+        bulk_time=(str(s["bulk_time"][0]), str(s["bulk_time"][1])) if s.get("bulk_time") else None,
     )
 
     cases: dict[str, Case] = {}

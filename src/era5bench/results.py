@@ -2,6 +2,7 @@
 
     python -m era5bench.results results/*.csv
     python -m era5bench.results results/*.csv --warm-only --metric read_s
+    python -m era5bench.results results/*.csv --plot [DIR] [--theme dark]   # PNG charts
 """
 
 from __future__ import annotations
@@ -45,6 +46,9 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("csv", nargs="+")
     p.add_argument("--metric", default="total_s", choices=["total_s", "open_s", "read_s"])
     p.add_argument("--warm-only", action="store_true", help="exclude repeat 0")
+    p.add_argument("--plot", nargs="?", const="results/plots", metavar="DIR",
+                   help="also write startup/throughput/read-time PNG charts to DIR (default results/plots)")
+    p.add_argument("--theme", choices=["light", "dark"], default="light", help="chart theme for --plot")
     a = p.parse_args(argv)
 
     df = load(a.csv)
@@ -58,6 +62,11 @@ def main(argv: list[str] | None = None) -> int:
     if len(bad):
         print(f"\n== {len(bad)} failed runs ==")
         print(bad[["case", "workload", "repeat", "status", "error"]].to_string(index=False))
+    if a.plot:
+        from .plots import make_plots  # lazy: matplotlib is only needed for charts
+
+        for path in make_plots(df, a.plot, a.theme):
+            print(f"[plots] wrote {path}")
     return 0
 
 

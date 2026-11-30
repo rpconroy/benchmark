@@ -35,7 +35,7 @@ Unverified values live in `config/sites.yaml` and are marked `# TODO(verify)`. A
 - TDS is benchmarked over **OPeNDAP** only.
 - GDEX publishes kerchunk refs for d633000, but not for 2m temperature, so we generate our own refs for the 2t files (`scripts/prep_kerchunk.py`).
 - Icechunk repos (zarr v3, ARCO chunking) live at `.../icechunk/era5_2t_202001-202002` on Lustre, Campaign and Boreas (`s3://gdex-data2/era5bench/icechunk/...`). The ARCO store named `...zarr-v3` is actually zarr format 2.
-- Workloads: open/metadata, single-time global field, point time series, regional mean.
+- Workloads: open/metadata, single-time global field, point time series, regional mean, and `bulk_read` (one week, full grid) for sustained throughput.
 
 ## Coding conventions
 - Python ≥ 3.11 and **xarray**. Open data with `xr.open_dataset` (or `xr.open_mfdataset` for multi-file netCDF) and **always pass an explicit `engine=`**:

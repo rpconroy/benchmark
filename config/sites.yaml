@@ -5,6 +5,7 @@
 subset:
   time: ["2020-01-01T00", "2020-02-29T23"]   # keep <= 2 months
   global_field_time: "2020-01-15T12"
+  bulk_time: ["2020-01-01T00", "2020-01-07T23"]   # bulk_read throughput window: 1 week, full grid (~0.7 GB)
   point: {latitude: 40.0, longitude: -105.25}   # Boulder, CO (converted to 0-360 automatically)
   box: {latitude: [25.0, 50.0], longitude: [-125.0, -65.0]}   # CONUS
 
@@ -19,7 +20,7 @@ dask:
 run:
   repeats: 5
   timeout_s: 1800
-  workloads: [open_only, global_field, point_series, regional_mean]
+  workloads: [open_only, global_field, point_series, regional_mean, bulk_read]
 
 # Shared settings (YAML anchors)
 x-paths:

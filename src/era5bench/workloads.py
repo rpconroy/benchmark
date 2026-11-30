@@ -63,9 +63,31 @@ def regional_mean(ds: xr.Dataset, subset: Subset) -> tuple[float, int]:
     return float(sub.mean().values), nbytes
 
 
+_BULK_BLOCK = 216  # timesteps per block (~0.9 GB); a multiple of 27 (netCDF time chunk) so no chunk is read twice
+_BULK_DEFAULT_STEPS = 168  # one week, used when the config has no bulk_time
+
+
+def bulk_read(ds: xr.Dataset, subset: Subset) -> tuple[float, int]:
+    """Sustained read: every point of a contiguous time window, full global grid, in bounded-memory blocks.
+
+    ``nbytes`` is the decompressed data delivered, so ``nbytes / read_s`` is the throughput. Unlike the
+    other workloads it consumes everything it reads, so this number is comparable across all formats.
+    """
+    da = ds[VAR]
+    da = da.sel(time=slice(*subset.bulk_time)) if subset.bulk_time else da.isel(time=slice(0, _BULK_DEFAULT_STEPS))
+    total, count, nbytes = 0.0, 0, 0
+    for i in range(0, da.sizes["time"], _BULK_BLOCK):
+        arr = da.isel(time=slice(i, i + _BULK_BLOCK)).values
+        total += float(np.nansum(arr, dtype=np.float64))
+        count += int(np.count_nonzero(~np.isnan(arr)))
+        nbytes += arr.nbytes
+    return total / count, nbytes
+
+
 WORKLOADS: dict[str, Callable[[xr.Dataset, Subset], tuple[float, int]]] = {
     "open_only": open_only,
     "global_field": global_field,
     "point_series": point_series,
     "regional_mean": regional_mean,
+    "bulk_read": bulk_read,
 }
