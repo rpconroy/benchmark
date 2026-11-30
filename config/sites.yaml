@@ -56,6 +56,23 @@ cases:
     url: /lustre/desc1/gdex/work/rpconroy/benchmark/zarr/era5_2t_202001-202002.zarr
     variable: 2m_temperature
 
+  # ---------------- icechunk-virtual (references into the netCDF files, via the kerchunk refs) ---
+  # The repo holds no data: its chunks point at byte ranges in the netCDF files of the kerchunk case named in
+  # virtual_from, so it must be rebuilt whenever those files change. Local files only (not Boreas).
+  - name: icechunk-virtual-campaign
+    format: icechunk-virtual
+    platform: campaign
+    url: /glade/campaign/collections/gdex/data/exchange/benchmark_test/data/icechunk_virtual/era5_2t_202001-202002
+    variable: VAR_2T
+    virtual_from: kerchunk-campaign
+
+  - name: icechunk-virtual-lustre
+    format: icechunk-virtual
+    platform: lustre
+    url: /lustre/desc1/gdex/work/rpconroy/benchmark/icechunk_virtual/era5_2t_202001-202002
+    variable: VAR_2T
+    virtual_from: kerchunk-lustre
+
   # ---------------- netCDF (d633000 files) ----------------------------------------------------------
   # The published files are NetCDF4 with 27x139x277 (January) and 26x141x282 (February) chunks. The Campaign,
   # Lustre, Boreas and TDS cases below use copies REchunked to prep.netcdf_chunks (1x721x1440, like the ARCO
@@ -172,6 +189,7 @@ prep:
   netcdf_chunks: [1, 721, 1440]   # time, latitude, longitude: same as the ARCO zarr
   netcdf_targets: [netcdf-lustre, netcdf-campaign, netcdf-boreas]   # first is rechunked from the source, the rest copied from it
   kerchunk_cases: [kerchunk-campaign, kerchunk-lustre, kerchunk-boreas]
+  virtual_icechunk_targets: [icechunk-virtual-lustre, icechunk-virtual-campaign]   # built from the kerchunk refs
   write_options:
     # Credentials for writing to Boreas: an AWS profile (in ~/.aws/credentials) or AWS_* env vars.
     boreas: {profile: default, endpoint_url: "https://boreas.hpc.ucar.edu"}

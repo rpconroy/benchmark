@@ -22,3 +22,6 @@ dependencies:
   - pyyaml
   - pytest
   - pip
+  - pip:
+      - virtualizarr   # builds the icechunk-virtual repos from the kerchunk refs
+      - obstore

@@ -8,7 +8,7 @@ from typing import Any
 
 import yaml
 
-FORMATS = ("zarr", "netcdf", "kerchunk", "icechunk")
+FORMATS = ("zarr", "netcdf", "kerchunk", "icechunk", "icechunk-virtual")
 
 
 @dataclass
@@ -33,6 +33,7 @@ class Case:
     urls: list[str] = field(default_factory=list)
     refs_dir: str | None = None  # kerchunk: directory holding one refs JSON per netCDF file
     netcdf_case: str | None = None  # kerchunk: which netcdf case the refs point at
+    virtual_from: str | None = None  # icechunk-virtual: the kerchunk case whose refs (and netCDF files) the repo points at
     engine: str | None = None  # override the default engine for the format
     chunks: Any = "default"  # per-case override of dask.chunks (e.g. bigger requests for OPeNDAP)
     storage_options: dict[str, Any] = field(default_factory=dict)
@@ -80,8 +81,12 @@ def load_config(path: str | Path) -> Config:
         cases[case.name] = case
 
     for case in cases.values():
-        if case.format in ("zarr", "icechunk") and not case.url:
+        if case.format in ("zarr", "icechunk", "icechunk-virtual") and not case.url:
             raise ValueError(f"{case.format} case {case.name} needs `url`")
+        if case.format == "icechunk-virtual":
+            vf = cases.get(case.virtual_from or "")
+            if vf is None or vf.format != "kerchunk":
+                raise ValueError(f"icechunk-virtual case {case.name} needs `virtual_from` naming a kerchunk case")
         if case.format == "netcdf" and not case.urls:
             raise ValueError(f"netcdf case {case.name} needs `urls`")
         if case.format == "kerchunk":

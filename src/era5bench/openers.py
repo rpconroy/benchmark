@@ -6,6 +6,7 @@ dims ``(time, latitude, longitude)``, restricted to the configured time range.
 
 from __future__ import annotations
 
+import os
 import posixpath
 from typing import Any
 
@@ -16,7 +17,7 @@ from .config import Case, Config
 
 VAR = "t2m"
 
-DEFAULT_ENGINES = {"zarr": "zarr", "netcdf": "h5netcdf", "kerchunk": "zarr", "icechunk": "zarr"}
+DEFAULT_ENGINES = {"zarr": "zarr", "netcdf": "h5netcdf", "kerchunk": "zarr", "icechunk": "zarr", "icechunk-virtual": "zarr"}
 
 
 def protocol_of(url: str) -> str:
@@ -164,12 +165,35 @@ def icechunk_storage(url: str, storage_options: dict[str, Any] | None = None, *,
                                **(credentials or {}), **so)
 
 
+def icechunk_virtual_setup(case: Case, cfg: Config):
+    """``(RepositoryConfig, credentials)`` letting a virtual repo read the netCDF files its chunks point at.
+
+    The virtual chunk locations are the directories of the netCDF files behind ``case.virtual_from``; only
+    local files are supported. They are absolute ``file://`` URLs, the same paths the kerchunk refs hold.
+    """
+    import icechunk
+
+    nc = cfg.case(cfg.case(case.virtual_from).netcdf_case)
+    config, auth = icechunk.RepositoryConfig.default(), {}
+    for d in sorted({posixpath.dirname(os.path.abspath(u)) for u in nc.urls}):
+        if protocol_of(d) != "file" or any(protocol_of(u) != "file" for u in nc.urls):
+            raise NotImplementedError("icechunk-virtual only supports netCDF files on a local file system")
+        prefix = f"file://{d}/"
+        config.set_virtual_chunk_container(icechunk.VirtualChunkContainer(prefix, icechunk.local_filesystem_store(d)))
+        auth[prefix] = None
+    return config, icechunk.containers_credentials(auth)
+
+
 def open_icechunk_case(case: Case, cfg: Config) -> xr.Dataset:
     """Open an Icechunk repo's ``main`` branch read-only. Repo + session setup counts as open time."""
     import icechunk
 
     storage = icechunk_storage(case.url, case.storage_options)
-    repo = icechunk.Repository.open(storage)
+    if case.format == "icechunk-virtual":
+        config, auth = icechunk_virtual_setup(case, cfg)
+        repo = icechunk.Repository.open(storage, config=config, authorize_virtual_chunk_access=auth)
+    else:
+        repo = icechunk.Repository.open(storage)
     session = repo.readonly_session("main")
     return xr.open_dataset(
         session.store,
@@ -185,6 +209,7 @@ OPENERS = {
     "netcdf": open_netcdf_case,
     "kerchunk": open_kerchunk_case,
     "icechunk": open_icechunk_case,
+    "icechunk-virtual": open_icechunk_case,
 }
 
 

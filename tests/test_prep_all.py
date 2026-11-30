@@ -82,9 +82,10 @@ def test_dry_run_lists_steps_in_order():
     r = prep_all("-c", str(ROOT / "config" / "sites.yaml"), "--dry-run")
     assert r.returncode == 0
     order = [line.split()[1] for line in r.stdout.splitlines() if line[:1].isdigit()]
-    assert order == ["zarr", "icechunk", "netcdf", "kerchunk", "check", "verify"]
+    assert order == ["zarr", "icechunk", "netcdf", "kerchunk", "virtual", "check", "verify"]
     r = prep_all("-c", str(ROOT / "config" / "sites.yaml"), "--dry-run", "--skip", "zarr", "icechunk", "verify")
-    assert [line.split()[1] for line in r.stdout.splitlines() if line[:1].isdigit()] == ["netcdf", "kerchunk", "check"]
+    assert [line.split()[1] for line in r.stdout.splitlines() if line[:1].isdigit()] == [
+        "netcdf", "kerchunk", "virtual", "check"]
 
 
 def test_replace_stale_only_replaces_wrong_chunking(tmp_path):
@@ -107,13 +108,13 @@ def test_prep_all_end_to_end_with_stale_data(tmp_path):
     shutil.copy(srcs[0], tmp_path / "a" / "f0.nc")  # stale file at the target ...
     (tmp_path / "ka").mkdir()
     (tmp_path / "ka" / "f0.nc.json").write_text(json.dumps({"version": 1, "refs": {"STALE": "yes"}}))  # ... and stale refs
-    r = prep_all("-c", str(cfg), "--skip", "zarr", "icechunk")
+    r = prep_all("-c", str(cfg), "--skip", "zarr", "icechunk", "virtual")
     assert r.returncode == 0, r.stdout[-1500:] + r.stderr[-1500:]
     assert "[stale]" in r.stdout and "refs are regenerated" in r.stdout
     assert "STALE" not in (tmp_path / "ka" / "f0.nc.json").read_text()
     assert all(netcdf_chunks(str(tmp_path / d / f), "VAR_2T") == (1, 73, 144) for d in "ab" for f in ("f0.nc", "f1.nc"))
     assert "all values agree" in r.stdout
-    r2 = prep_all("-c", str(cfg), "--skip", "zarr", "icechunk")  # second run: nothing to do
+    r2 = prep_all("-c", str(cfg), "--skip", "zarr", "icechunk", "virtual")  # second run: nothing to do
     assert r2.returncode == 0 and "[rechunk]" not in r2.stdout and "refs are regenerated" not in r2.stdout
 
 
@@ -121,5 +122,5 @@ def test_prep_all_stops_at_the_first_failed_step(tmp_path):
     srcs = _fixture(tmp_path)
     cfg = _config(tmp_path, srcs)
     Path(srcs[1]).unlink()  # the second source file is missing, so the netcdf step fails
-    r = prep_all("-c", str(cfg), "--skip", "zarr", "icechunk")
+    r = prep_all("-c", str(cfg), "--skip", "zarr", "icechunk", "virtual")
     assert r.returncode == 1 and "FAILED" in r.stdout and "not run" in r.stdout

@@ -23,7 +23,7 @@ from matplotlib.lines import Line2D  # noqa: E402
 from matplotlib.ticker import FuncFormatter, NullFormatter  # noqa: E402
 
 DPI = 150
-FORMAT_ORDER = ["zarr", "icechunk", "kerchunk", "netcdf"]
+FORMAT_ORDER = ["zarr", "icechunk", "icechunk-virtual", "kerchunk", "netcdf"]
 PLATFORM_ORDER = ["gcp", "boreas", "campaign", "lustre", "tds"]  # fixed categorical slots 1-5, never cycled
 READ_WORKLOADS = ["global_field", "point_series", "regional_mean"]
 

@@ -11,6 +11,7 @@ The test subset is **ERA5 2 m temperature, 2020-01-01 → 2020-02-29** (1440 hou
 | **netCDF** (d633000, zlib, **rechunked to 1×721×1440** like the zarr) | – | upload | copy | copy | OPeNDAP (serves the Campaign copy) |
 | **kerchunk** (one refs file per netCDF file) | – | ✓ | ✓ | ✓ | – |
 | **icechunk** (zarr v3 data model, ARCO chunks, blosc-lz4) | – | disabled (see below) | ✓ | ✓ | – |
+| **icechunk-virtual** (chunks reference the netCDF files, built from the kerchunk refs) | – | – | ✓ | ✓ | – |
 
 Workloads:
 - `open_only`: open the store and parse metadata.
@@ -42,11 +43,12 @@ python scripts/prep_copy_zarr.py       # ARCO subset: GCS -> Lustre, then Lustre
 python scripts/prep_copy_icechunk.py   # Icechunk repos (zarr v3) built from the Lustre zarr copy -> Lustre, Campaign
 python scripts/prep_copy_netcdf.py     # d633000 rechunked to 1x721x1440 -> Lustre; then copied to Campaign, Boreas
 python scripts/prep_kerchunk.py        # one refs JSON per netCDF file, for Campaign / Lustre / Boreas
+python scripts/prep_virtual_icechunk.py  # virtual Icechunk repos (references into the netCDF files) from those refs -> Lustre, Campaign
 python scripts/check_netcdf_chunks.py  # every staged netCDF file (and the TDS) has the target chunking
 ```
 Everything is skipped if it is already staged. `prep_all.py` also replaces netCDF files that have the wrong chunking (for example the original files that used to sit on Lustre) and, if it changed any, regenerates the kerchunk refs, because refs for old files would point at the wrong bytes. Its last step reads one timestep from every case and checks they all return the same value. `--skip zarr icechunk` leaves steps out; `--overwrite` redoes everything.
 
-Icechunk on Boreas is disabled (`enabled: false`): the repo can be written, but Icechunk's conditional read of its `repo` object fails against Boreas's 304 responses. Order matters if you run the steps yourself: the Icechunk step reads the Lustre zarr copy, and kerchunk reads the netCDF copies. Boreas writes use `prep.write_options.boreas` (an AWS profile, or `AWS_ACCESS_KEY_ID`/`AWS_SECRET_ACCESS_KEY`).
+Icechunk on Boreas is disabled (`enabled: false`): the repo can be written, but Icechunk's conditional read of its `repo` object fails against Boreas's 304 responses. `icechunk-virtual` repos hold no data: VirtualiZarr reads the kerchunk refs and Icechunk stores references to byte ranges in the rechunked netCDF files, so they are rebuilt whenever the netCDF files or refs change (`prep_all.py` does this) and need `virtualizarr` (installed by `environment.yml`). They work only on local files, so there is no Boreas case. Order matters if you run the steps yourself: the Icechunk step reads the Lustre zarr copy, kerchunk reads the netCDF copies, and the virtual step reads the kerchunk refs. Boreas writes use `prep.write_options.boreas` (an AWS profile, or `AWS_ACCESS_KEY_ID`/`AWS_SECRET_ACCESS_KEY`).
 
 ## Run
 ```bash

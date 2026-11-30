@@ -6,12 +6,14 @@ Steps (each one is the script of the same name, so you can still run them one at
     icechunk  prep_copy_icechunk.py   Icechunk repos built from the Lustre zarr copy
     netcdf    prep_copy_netcdf.py     d633000 rechunked -> Lustre, then copied to Campaign scratch and Boreas
     kerchunk  prep_kerchunk.py        one refs file per staged netCDF file
+    virtual   prep_virtual_icechunk.py  Icechunk repos whose chunks reference the netCDF files, built from the refs
     check     check_netcdf_chunks.py  every staged netCDF file (and the TDS) has the target chunking
     verify    runner smoke test       one cheap read (global_field) per enabled case; values must agree
 
 Everything is idempotent: data that is already staged is skipped. The netcdf step also replaces existing
 files that have the wrong chunking (e.g. the originals on Lustre), and if it changed any file the kerchunk
-step regenerates its refs, because refs for old files would point at the wrong bytes.
+step regenerates its refs, because refs for old files would point at the wrong bytes; if the refs changed, the
+virtual Icechunk repos (which record byte ranges from them) are rebuilt too.
 
     python scripts/prep_all.py                       # everything
     python scripts/prep_all.py --dry-run             # show what would run
@@ -35,15 +37,17 @@ from _common import load_config
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPTS = Path(__file__).resolve().parent
-STEPS = ["zarr", "icechunk", "netcdf", "kerchunk", "check", "verify"]
+STEPS = ["zarr", "icechunk", "netcdf", "kerchunk", "virtual", "check", "verify"]
 SCRIPT_OF = {
     "zarr": "prep_copy_zarr.py",
     "icechunk": "prep_copy_icechunk.py",
     "netcdf": "prep_copy_netcdf.py",
     "kerchunk": "prep_kerchunk.py",
+    "virtual": "prep_virtual_icechunk.py",
     "check": "check_netcdf_chunks.py",
 }
 CHANGED_MARKERS = ("[rechunk]", "[stale]", "[copy]", "[put ]")  # lines the netcdf step prints when it writes
+REFS_MARKER = "[refs] wrote"  # ... and the kerchunk step
 
 
 def stream(cmd: list[str], env: dict) -> tuple[int, list[str]]:
@@ -101,11 +105,13 @@ def main() -> int:
     sys.path.insert(0, str(ROOT / "src"))
     load_config(a.config)  # fail early on a bad config
 
-    def command(step: str, netcdf_changed: bool) -> list[str]:
+    def command(step: str, netcdf_changed: bool, refs_changed: bool = False) -> list[str]:
         cmd = [sys.executable, str(SCRIPTS / SCRIPT_OF[step]), "-c", a.config]
         if step == "netcdf":
             cmd.append("--overwrite" if a.overwrite else "--replace-stale")
         elif step == "kerchunk" and (a.overwrite or netcdf_changed):
+            cmd.append("--overwrite")
+        elif step == "virtual" and (a.overwrite or refs_changed):
             cmd.append("--overwrite")
         elif a.overwrite and step in ("zarr", "icechunk"):
             cmd.append("--overwrite")
@@ -115,11 +121,12 @@ def main() -> int:
         for i, s in enumerate(steps, 1):
             what = "runner smoke test (global_field, 1 repeat, every enabled case)" if s == "verify" else " ".join(
                 command(s, False)[1:]).replace(f"{SCRIPTS}/", "scripts/").replace(f"{ROOT}/", "")
-            extra = "   [+ --overwrite if the netcdf step changed any file]" if s == "kerchunk" and not a.overwrite else ""
+            extra = {"kerchunk": "   [+ --overwrite if the netcdf step changed any file]",
+                     "virtual": "   [+ --overwrite if the kerchunk refs were regenerated]"}.get(s, "") if not a.overwrite else ""
             print(f"{i}. {s:9s} {what}{extra}")
         return 0
 
-    results, netcdf_changed, failed = [], False, False
+    results, netcdf_changed, refs_changed, failed = [], False, False, False
     t_all = time.time()
     for s in steps:
         if failed and not a.keep_going:
@@ -130,12 +137,16 @@ def main() -> int:
         if s == "verify":
             rc = verify(a.config, env, a.verify_tds)
         else:
-            cmd = command(s, netcdf_changed)
+            cmd = command(s, netcdf_changed, refs_changed)
             if s == "kerchunk" and "--overwrite" in cmd and not a.overwrite:
                 print("[note] the netcdf step changed files, so the kerchunk refs are regenerated")
+            if s == "virtual" and "--overwrite" in cmd and not a.overwrite:
+                print("[note] the kerchunk refs were regenerated, so the virtual Icechunk repos are rebuilt")
             rc, lines = stream(cmd, env)
             if s == "netcdf":
                 netcdf_changed = any(l.startswith(CHANGED_MARKERS) for l in lines)
+            elif s == "kerchunk":
+                refs_changed = any(l.startswith(REFS_MARKER) for l in lines)
         results.append((s, "ok" if rc == 0 else f"FAILED (exit {rc})", time.time() - t0))
         failed |= rc != 0
 

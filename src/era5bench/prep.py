@@ -16,7 +16,7 @@ import fsspec
 import xarray as xr
 
 from .config import Case, Config
-from .openers import icechunk_storage, protocol_of
+from .openers import icechunk_storage, icechunk_virtual_setup, kerchunk_ref_pairs, protocol_of
 
 # Encoding keys worth carrying from the source store into the copy.
 _KEEP_VAR_ENC = {"chunks", "compressor", "compressors", "filters", "serializer", "dtype",
@@ -237,13 +237,66 @@ def copy_netcdf(src: Case, dst: Case, *, write_options: dict | None = None, over
             fs.put_file(s, d)
 
 
-def build_single_refs(nc_url: str, storage_options: dict | None = None, *, inline_threshold: int = 300) -> dict[str, Any]:
-    """kerchunk references for ONE netCDF file (HDF5). Files are not combined; see ``openers.kerchunk_ref_pairs``."""
+def build_single_refs(nc_url: str, storage_options: dict | None = None, *, inline_threshold: int = 0) -> dict[str, Any]:
+    """kerchunk references for ONE netCDF file (HDF5). Files are not combined; see ``openers.kerchunk_ref_pairs``.
+
+    Nothing is inlined by default: VirtualiZarr, which builds the icechunk-virtual repos from these refs, cannot
+    read refs that contain inlined data. The real coordinate arrays are larger than kerchunk's usual 300-byte
+    threshold anyway, so this should not change the kerchunk benchmark.
+    """
     from kerchunk.hdf import SingleHdf5ToZarr
 
     print(f"[refs] scanning {nc_url}")
     with fsspec.open(nc_url, "rb", **(storage_options or {})) as f:
         return SingleHdf5ToZarr(f, nc_url, inline_threshold=inline_threshold).translate()
+
+
+def build_virtual_icechunk(kc: Case, dst: Case, cfg: Config, *, overwrite: bool = False) -> None:
+    """Write an Icechunk repo at ``dst.url`` whose chunks are virtual references into the netCDF files.
+
+    The references come from the kerchunk refs of case ``kc`` (read with VirtualiZarr), so run prep_kerchunk first.
+    The files must share one chunk shape (the rechunked ones do); the repo stores absolute paths to them, so it
+    must be rebuilt whenever the netCDF files change.
+    """
+    import icechunk
+    import virtualizarr as vz
+    from obstore.store import LocalStore
+    from virtualizarr.parsers import KerchunkJSONParser
+
+    try:
+        from obspec_utils.registry import ObjectStoreRegistry
+    except ImportError:  # older VirtualiZarr
+        from virtualizarr.registry import ObjectStoreRegistry
+
+    if _exists(dst.url, None):
+        if not overwrite:
+            print(f"[skip] {dst.url} exists (use --overwrite)")
+            return
+        _rm(dst.url, None)
+    refs = [r for _, r in kerchunk_ref_pairs(kc, cfg)]
+    missing = [r for r in refs if not Path(r).exists()]
+    if missing:
+        raise FileNotFoundError(f"kerchunk refs not found: {missing[0]} (run prep_kerchunk.py first)")
+    registry = ObjectStoreRegistry({"file://": LocalStore(prefix="/")})
+    parser = KerchunkJSONParser(fs_root="file://")
+    print(f"[virtual] {len(refs)} kerchunk refs ({kc.name}) -> {dst.url}")
+    try:
+        vds = [vz.open_virtual_dataset(url=f"file://{os.path.abspath(r)}", registry=registry, parser=parser) for r in refs]
+        vcat = vds[0] if len(vds) == 1 else xr.concat(vds, dim="time", coords="minimal", compat="override",
+                                                      combine_attrs="override")
+    except NotImplementedError as e:  # VirtualiZarr cannot read inlined data
+        raise RuntimeError(f"the kerchunk refs contain inlined data, which VirtualiZarr cannot read; regenerate "
+                           f"them with `prep_kerchunk.py --overwrite` ({e})") from e
+    except ValueError as e:
+        if "chunk shapes" in str(e):
+            raise RuntimeError("the netCDF files have different chunk shapes, which cannot be joined into one "
+                               f"virtual array; rechunk them first with prep_copy_netcdf.py ({e})") from e
+        raise
+    config, auth = icechunk_virtual_setup(dst, cfg)
+    repo = icechunk.Repository.create(icechunk_storage(dst.url), config=config, authorize_virtual_chunk_access=auth)
+    session = repo.writable_session("main")
+    vcat.vz.to_icechunk(session.store)
+    print(f"[virtual] committed {session.commit(f'virtual references into {kc.netcdf_case} via {kc.name}')}")
 
 
 def write_refs(refs: dict, url: str, storage_options: dict | None = None) -> None:

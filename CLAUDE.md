@@ -11,6 +11,7 @@ This project benchmarks how fast **ERA5 2m temperature** reads with xarray, comp
 | netCDF   | – | upload of rechunked d633000 files | rechunked copy of d633000 files | rechunked copy of d633000 files | OPeNDAP (serves the Campaign copy) |
 | kerchunk | – | refs → Boreas netCDF | refs → campaign netCDF | refs → Lustre netCDF | – |
 | icechunk | – | disabled (Boreas 304 / Content-Length issue) | repo built from Lustre zarr copy | same | – |
+| icechunk-virtual | – | – | repo of references into the netCDF files (via the kerchunk refs, VirtualiZarr) | same | – |
 
 Default test subset: `2m temperature`, **2020-01-01 → 2020-02-29**, hourly, 0.25°. Keep it at **two months or less** unless the user says otherwise.
 
@@ -45,7 +46,7 @@ Unverified values live in `config/sites.yaml` and are marked `# TODO(verify)`. A
   - local or S3 netCDF → `engine="h5netcdf"`
   - OPeNDAP → `engine="netcdf4"`
   - kerchunk → `engine="zarr"` on `reference://` with `storage_options={"fo": ...}`, one refs file per netCDF file (chunk shapes differ between files, so they can't be merged); the per-file datasets are joined in xarray, outside the timed regions (`assemble_s`), using dask
-  - icechunk → `engine="zarr"` on the read-only session store of `icechunk.Repository.open(...)` (zarr v3, `consolidated=False`)
+  - icechunk → `engine="zarr"` on the read-only session store of `icechunk.Repository.open(...)` (zarr v3, `consolidated=False`); icechunk-virtual is the same but the repo is opened with virtual chunk containers authorised for the netCDF directories
 - All site-specific values come from `config/*.yaml`. Never hard-code paths or URLs in `src/`.
 - Every case must normalise to the variable name `t2m` with dims `(time, latitude, longitude)`, so all cases run the same workload code.
 - Each timed run happens in a **fresh subprocess** (`era5bench.worker`). This keeps fsspec, xarray and HDF5 caches from leaking between repeats.
