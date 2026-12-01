@@ -69,3 +69,25 @@ def test_different_chunk_shapes_are_refused_with_a_clear_message(tmp_path):
     refs = [build_single_refs(o) for o, _ in files]
     with pytest.raises(RuntimeError, match="different chunk shapes"):
         build_combined_refs(refs, "VAR_2T", remote_protocol="file")
+
+
+def test_time_is_fetched_up_front_so_the_merge_makes_no_remote_read(tmp_path, monkeypatch):
+    """kerchunk's own remote read of the time chunk fails on S3 (async filesystem on another event loop), so the
+    refs handed to the merge must already hold time inline."""
+    import kerchunk.combine as kc
+
+    seen = {}
+    real = kc.MultiZarrToZarr
+
+    def spy(refs, *a, **kw):
+        seen["refs"] = refs
+        return real(refs, *a, **kw)
+
+    monkeypatch.setattr(kc, "MultiZarrToZarr", spy)
+    files = _files(tmp_path)
+    comb = build_combined_refs([build_single_refs(n) for _, n in files], "VAR_2T", remote_protocol="file")
+    for r in seen["refs"]:
+        time_chunks = {k: v for k, v in r["refs"].items() if k.startswith("time/") and not k.startswith("time/.")}
+        assert time_chunks and all(isinstance(v, str) and v.startswith("base64:") for v in time_chunks.values())
+        assert any(isinstance(v, list) for k, v in r["refs"].items() if k.startswith("VAR_2T/"))  # data stays virtual
+    assert any(isinstance(v, list) for k, v in comb["refs"].items() if k.startswith("VAR_2T/"))

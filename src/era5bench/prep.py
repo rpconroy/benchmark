@@ -306,6 +306,27 @@ def build_single_refs(nc_url: str, storage_options: dict | None = None, *, inlin
         return SingleHdf5ToZarr(f, nc_url, inline_threshold=inline_threshold).translate()
 
 
+def _inline_chunks(refs: dict[str, Any], array: str, fs) -> dict[str, Any]:
+    """Copy of the kerchunk ``refs`` with the data chunks of ``array`` fetched now (through ``fs``) and stored inline.
+
+    kerchunk's merge reads the coordinate it concatenates over (time) through an async fsspec filesystem built
+    inside a zarr call, and for S3 that filesystem ends up on a different event loop than zarr's ("attached to
+    a different loop"). The coordinate is tiny, so it is fetched here with a plain synchronous filesystem and the
+    merge never has to make a remote read.
+    """
+    import base64
+
+    out = {**refs, "refs": dict(refs["refs"])}
+    for key, ref in refs["refs"].items():
+        head, _, tail = key.partition("/")
+        if head != array or not tail or tail.startswith(".") or not isinstance(ref, list):
+            continue
+        url, *rng = ref
+        data = fs.cat_file(url, start=rng[0], end=rng[0] + rng[1]) if len(rng) == 2 else fs.cat_file(url)
+        out["refs"][key] = "base64:" + base64.b64encode(data).decode()
+    return out
+
+
 def build_combined_refs(refs: list[dict[str, Any]], variable: str, *, remote_protocol: str,
                         remote_options: dict | None = None) -> dict[str, Any]:
     """Merge the per-file kerchunk refs of ``build_single_refs`` into ONE refs dict, concatenated along ``time``.
@@ -318,6 +339,7 @@ def build_combined_refs(refs: list[dict[str, Any]], variable: str, *, remote_pro
     """
     from kerchunk.combine import MultiZarrToZarr
 
+    fs = fsspec.filesystem(remote_protocol, **(remote_options or {}))
     shapes = {tuple(json.loads(r["refs"][f"{variable}/.zarray"])["chunks"]) for r in refs}
     if len(shapes) != 1:
         raise RuntimeError(f"the netCDF files have different chunk shapes {sorted(shapes)}, so their refs cannot "
@@ -329,6 +351,7 @@ def build_combined_refs(refs: list[dict[str, Any]], variable: str, *, remote_pro
         for k in [k for k in r if not k.startswith(".") and k.split("/", 1)[0] not in keep]:
             del r[k]
 
+    refs = [_inline_chunks(r, "time", fs) for r in refs]
     return MultiZarrToZarr(
         refs, concat_dims=["time"], identical_dims=[d for d in dims if d != "time"],
         coo_map={"time": "cf:time"}, remote_protocol=remote_protocol, remote_options=remote_options or {},
