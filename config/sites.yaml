@@ -10,7 +10,7 @@ subset:
   box: {latitude: [25.0, 50.0], longitude: [-125.0, -65.0]}   # CONUS
 
 dask:
-  # chunks: null -> no dask for zarr/kerchunk (zarr fetches chunks concurrently itself);
+  # chunks: null -> no dask for zarr/kerchunk/icechunk (zarr fetches chunks concurrently itself);
   #                 multi-file netCDF (open_mfdataset) always uses dask on the files' on-disk chunks.
   # chunks: {}   -> dask with on-disk chunks for every case.
   chunks: null
@@ -138,11 +138,11 @@ cases:
       Default = dask on the native on-disk chunks, i.e. many small DAP requests. Large requests may
       hit the TDS OPeNDAP response-size limit. From a laptop: ~80 s to open per file, ~30 s per timestep.
 
-  # ---------------- kerchunk (one refs JSON per netCDF file, in refs_dir) ----------------
+  # ---------------- kerchunk (ONE combined refs file, prep.kerchunk_refs_name, in refs_dir) ----------------
   # refs_dir names end in _rechunked on purpose: refs generated for the old chunking would silently
   # describe the wrong byte ranges, and prep_kerchunk skips refs that already exist.
-  # Not one combined store: the monthly files have different chunk shapes, which kerchunk cannot merge.
-  # The per-file datasets are joined in xarray, outside the timed regions.
+  # The rechunked netCDF files all share one chunk shape, so their per-file refs (also in refs_dir, used as
+  # input and by icechunk-virtual) are merged along time into the single file the benchmark opens.
   - name: kerchunk-campaign
     format: kerchunk
     platform: campaign
@@ -200,6 +200,7 @@ prep:
   netcdf_blosc: {cname: lz4, clevel: 5, shuffle: byte}
   netcdf_targets: [netcdf-lustre, netcdf-campaign, netcdf-boreas]   # first is rechunked from the source, the rest copied from it
   kerchunk_cases: [kerchunk-campaign, kerchunk-lustre, kerchunk-boreas]
+  kerchunk_refs_name: era5_2t_202001-202002.json   # the combined refs file, written into each kerchunk case's refs_dir
   virtual_icechunk_targets: [icechunk-virtual-lustre, icechunk-virtual-campaign]   # built from the kerchunk refs
   write_options:
     # Credentials for writing to Boreas: an AWS profile (in ~/.aws/credentials) or AWS_* env vars.

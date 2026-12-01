@@ -82,10 +82,10 @@ def open_netcdf_case(case: Case, cfg: Config) -> xr.Dataset:
 
 
 def kerchunk_ref_pairs(case: Case, cfg: Config) -> list[tuple[str, str]]:
-    """(netCDF url, refs url) per file. One refs JSON per netCDF file, named ``<file name>.json`` in refs_dir.
+    """(netCDF url, refs url) per file: ``<file name>.json`` in refs_dir.
 
-    Not one combined store: kerchunk can only merge files whose chunk shapes are identical, and the d633000
-    monthly files are chunked differently (the chunk shape depends on the file's length).
+    These are the inputs of the combined refs file (``kerchunk_combined_url``) and what the icechunk-virtual
+    repos are built from. Merging them needs identical chunk shapes, which the rechunked copies have.
     """
     target = cfg.case(case.netcdf_case)
     return [(u, f"{case.refs_dir.rstrip('/')}/{posixpath.basename(u)}.json") for u in target.urls]
@@ -111,31 +111,25 @@ def kerchunk_storage_options(case: Case, cfg: Config, ref: str) -> dict[str, Any
     return so
 
 
-def open_kerchunk_parts(case: Case, cfg: Config) -> list[xr.Dataset]:
-    """Open each file's refs as its own dataset. This is the part of opening that is I/O (refs JSON + metadata)."""
-    chunks = _chunks(cfg, case)
-    if chunks is None:
-        chunks = {}  # joining files needs dask; a lazy-array concat would otherwise load the data at open time
-    return [
-        xr.open_dataset(
-            "reference://",
-            engine=case.engine or "zarr",
-            chunks=chunks,
-            storage_options=kerchunk_storage_options(case, cfg, ref),
-            consolidated=False,
-            zarr_format=2,  # kerchunk references describe a zarr v2 store
-        )
-        for _, ref in kerchunk_ref_pairs(case, cfg)
-    ]
-
-
-def join_kerchunk(parts: list[xr.Dataset]) -> xr.Dataset:
-    """Combine the per-file datasets along time (pure xarray; not part of the timed open)."""
-    return parts[0] if len(parts) == 1 else xr.combine_by_coords(parts, combine_attrs="override")
+def kerchunk_combined_url(case: Case, cfg: Config) -> str:
+    """The ONE refs file that covers all of the case's netCDF files (``prep.kerchunk_refs_name`` in refs_dir)."""
+    name = cfg.prep.get("kerchunk_refs_name")
+    if not name:
+        raise KeyError("config prep.kerchunk_refs_name is not set (file name of the combined kerchunk refs)")
+    return f"{case.refs_dir.rstrip('/')}/{name}"
 
 
 def open_kerchunk_case(case: Case, cfg: Config) -> xr.Dataset:
-    return join_kerchunk(open_kerchunk_parts(case, cfg))
+    """Open the combined refs as one store. No dask unless ``dask.chunks`` asks for it, so reads go through
+    zarr's own concurrent fetching, exactly like the zarr cases."""
+    return xr.open_dataset(
+        "reference://",
+        engine=case.engine or "zarr",
+        chunks=_chunks(cfg, case),
+        storage_options=kerchunk_storage_options(case, cfg, kerchunk_combined_url(case, cfg)),
+        consolidated=False,
+        zarr_format=2,  # kerchunk references describe a zarr v2 store
+    )
 
 
 def aws_profile_credentials(profile: str) -> dict[str, Any]:
@@ -242,12 +236,7 @@ def open_case(case: Case, cfg: Config) -> xr.Dataset:
 
 
 def open_case_split(case: Case, cfg: Config):
-    """Split ``open_case`` into a timed and an untimed part: ``(opened, finish)``.
-
-    The worker times producing ``opened``, then calls ``finish(opened)`` outside the timed regions. Only
-    kerchunk has anything to defer: its per-file datasets are joined and normalised in ``finish``. Every
-    other format does all of its work in the timed part, exactly as ``open_case`` does.
-    """
-    if case.format == "kerchunk":
-        return open_kerchunk_parts(case, cfg), lambda parts: normalise(join_kerchunk(parts), case, cfg)
+    """``(opened, finish)``: the worker times producing ``opened``, then calls ``finish(opened)`` outside the
+    timed regions (``assemble_s``). Nothing needs deferring any more (kerchunk used to join per-file datasets
+    here), so ``finish`` is the identity; the hook and the ``assemble_s`` column stay for older results."""
     return open_case(case, cfg), lambda ds: ds

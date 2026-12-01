@@ -306,6 +306,36 @@ def build_single_refs(nc_url: str, storage_options: dict | None = None, *, inlin
         return SingleHdf5ToZarr(f, nc_url, inline_threshold=inline_threshold).translate()
 
 
+def build_combined_refs(refs: list[dict[str, Any]], variable: str, *, remote_protocol: str,
+                        remote_options: dict | None = None) -> dict[str, Any]:
+    """Merge the per-file kerchunk refs of ``build_single_refs`` into ONE refs dict, concatenated along ``time``.
+
+    This needs every file to share ``variable``'s chunk shape, which the rechunked netCDF copies do (the
+    original monthly files do not). Only ``variable`` and its coordinates are kept: helper variables on the
+    time dimension (utc_date, stored with a chunk length larger than the array) cannot be concatenated chunk by
+    chunk, and the benchmark never reads them. The time coordinate is read from the files (``remote_*`` say how)
+    and stored inline in the result; the data chunks stay references into the netCDF files.
+    """
+    from kerchunk.combine import MultiZarrToZarr
+
+    shapes = {tuple(json.loads(r["refs"][f"{variable}/.zarray"])["chunks"]) for r in refs}
+    if len(shapes) != 1:
+        raise RuntimeError(f"the netCDF files have different chunk shapes {sorted(shapes)}, so their refs cannot "
+                           f"be combined; rechunk them first (prep_copy_netcdf.py)")
+    dims = json.loads(refs[0]["refs"][f"{variable}/.zattrs"])["_ARRAY_DIMENSIONS"]
+    keep = {variable, *dims}
+
+    def only_benchmark_variable(r: dict) -> None:  # kerchunk calls this on each file's references, in place
+        for k in [k for k in r if not k.startswith(".") and k.split("/", 1)[0] not in keep]:
+            del r[k]
+
+    return MultiZarrToZarr(
+        refs, concat_dims=["time"], identical_dims=[d for d in dims if d != "time"],
+        coo_map={"time": "cf:time"}, remote_protocol=remote_protocol, remote_options=remote_options or {},
+        preprocess=only_benchmark_variable, inline_threshold=0,
+    ).translate()
+
+
 def build_virtual_icechunk(kc: Case, dst: Case, cfg: Config, *, overwrite: bool = False) -> None:
     """Write an Icechunk repo at ``dst.url`` whose chunks are virtual references into the netCDF files.
 
@@ -365,9 +395,9 @@ def build_virtual_icechunk(kc: Case, dst: Case, cfg: Config, *, overwrite: bool 
     print(f"[virtual] committed {session.commit(f'virtual references into {kc.netcdf_case} via {kc.name}')}")
 
 
-def write_refs(refs: dict, url: str, storage_options: dict | None = None) -> None:
+def write_refs(refs: dict, url: str, storage_options: dict | None = None, *, tag: str = "refs") -> None:
     if protocol_of(url) == "file":
         Path(url).parent.mkdir(parents=True, exist_ok=True)
     with fsspec.open(url, "w", **(storage_options or {})) as f:
         json.dump(refs, f)
-    print(f"[refs] wrote {url}")
+    print(f"[{tag}] wrote {url}")

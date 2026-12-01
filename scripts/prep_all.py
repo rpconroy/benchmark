@@ -5,7 +5,7 @@ Steps (each one is the script of the same name, so you can still run them one at
     zarr      prep_copy_zarr.py       ARCO subset: GCS -> Lustre -> Campaign, Boreas
     icechunk  prep_copy_icechunk.py   Icechunk repos built from the Lustre zarr copy
     netcdf    prep_copy_netcdf.py     d633000 rechunked -> Lustre, then copied to Campaign scratch and Boreas
-    kerchunk  prep_kerchunk.py        one refs file per staged netCDF file
+    kerchunk  prep_kerchunk.py        per-file refs, then one combined refs file per case
     virtual   prep_virtual_icechunk.py  Icechunk repos whose chunks reference the netCDF files, built from the refs
     check     check_netcdf_chunks.py  every staged netCDF file (and the TDS) has the target chunking
     verify    runner smoke test       one cheap read (global_field) per enabled case; values must agree

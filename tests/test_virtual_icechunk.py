@@ -71,7 +71,7 @@ def _setup(tmp_path, *, rechunk=True, inline_threshold=0):
              "url": str(tmp_path / "iv"), "virtual_from": "k"},
         ],
         "prep": {"netcdf_source": "n", "netcdf_chunks": [1, 73, 144], "netcdf_targets": ["n"],
-                 "kerchunk_cases": ["k"], "virtual_icechunk_targets": ["iv"]},
+                 "kerchunk_cases": ["k"], "virtual_icechunk_targets": ["iv"], "kerchunk_refs_name": "all.json"},
     }
     p = tmp_path / "c.yaml"
     p.write_text(yaml.safe_dump(raw))

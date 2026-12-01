@@ -9,7 +9,7 @@ The test subset is **ERA5 2 m temperature, 2020-01-01 → 2020-02-29** (1440 hou
 |---|---|---|---|---|---|
 | **zarr** (ARCO chunks 1×721×1440, blosc-lz4) | ARCO original | copy | copy | copy | – |
 | **netCDF** (d633000, **rechunked to 1×721×1440** and **blosc-lz4** like the zarr) | – | upload | copy | copy | disabled (THREDDS can't read blosc) |
-| **kerchunk** (one refs file per netCDF file) | – | ✓ | ✓ | ✓ | – |
+| **kerchunk** (one combined refs file for all netCDF files) | – | ✓ | ✓ | ✓ | – |
 | **icechunk** (zarr v3 data model, ARCO chunks, blosc-lz4) | – | disabled (see below) | ✓ | ✓ | – |
 | **icechunk-virtual** (chunks reference the netCDF files, built from the kerchunk refs) | – | – | ✓ | ✓ | – |
 
@@ -42,7 +42,7 @@ python scripts/prep_all.py --dry-run   # show what it would do
 python scripts/prep_copy_zarr.py       # ARCO subset: GCS -> Lustre, then Lustre -> Campaign, Boreas
 python scripts/prep_copy_icechunk.py   # Icechunk repos (zarr v3) built from the Lustre zarr copy -> Lustre, Campaign
 python scripts/prep_copy_netcdf.py     # d633000 rechunked to 1x721x1440 -> Lustre; then copied to Campaign, Boreas
-python scripts/prep_kerchunk.py        # one refs JSON per netCDF file, for Campaign / Lustre / Boreas
+python scripts/prep_kerchunk.py        # per-file refs, then ONE combined refs JSON (prep.kerchunk_refs_name), for Campaign / Lustre / Boreas
 python scripts/prep_virtual_icechunk.py  # virtual Icechunk repos (references into the netCDF files) from those refs -> Lustre, Campaign
 python scripts/check_netcdf_chunks.py  # every staged netCDF file has the target chunking and blosc settings (and the TDS reports the chunking)
 ```
@@ -61,9 +61,9 @@ python -m era5bench.results results/sites_*.csv [--warm-only] [--metric read_s]
 python -m era5bench.results results/sites_*.csv --plot [DIR] [--theme dark]      # PNG charts (default results/plots)
 ```
 `--plot` writes `startup.png` (open time), `throughput.png` (`bulk_read` MB/s) and `read_times.png` (per access pattern): dot = median of warm repeats, line = min-max, diamond = first (cold) run, log axis, colour = platform.
-Each measurement has a timeout: `run.timeout_s` (1800 s), a per-case `timeout_s` where set (`netcdf-tds`: 900 s), or `--timeout` on the command line, which overrides both. A case/workload that times out is recorded once and not repeated. Each measurement runs in a fresh Python process and records `open_s`, `read_s` and `total_s`, plus a `check` value. kerchunk opens one refs file per netCDF file (the monthly files have different chunk shapes, so kerchunk cannot merge them into one store) and joins the datasets in xarray. That join is timed separately as `assemble_s` and is not part of `open_s`, `read_s` or `total_s` (`total_s = open_s + read_s`). Because the join needs dask, the kerchunk cases use dask on the on-disk chunks, like the multi-file netCDF cases. The summary checks that every case reads identical numbers. Repeats are interleaved across cases, and repeat 0 is marked `cold`.
+Each measurement has a timeout: `run.timeout_s` (1800 s), a per-case `timeout_s` where set (`netcdf-tds`: 900 s), or `--timeout` on the command line, which overrides both. A case/workload that times out is recorded once and not repeated. Each measurement runs in a fresh Python process and records `open_s`, `read_s` and `total_s`, plus a `check` value. kerchunk opens ONE combined refs file (`prep.kerchunk_refs_name`, in each case's `refs_dir`) that covers both netCDF files, so it opens like the zarr cases: a single store, no dask, zarr's own concurrent fetching. The combined file is merged along time from the per-file refs, which is possible because the rechunked files share one chunk shape (the original monthly files did not); it keeps only the benchmark variable and its coordinates, with the time coordinate stored inline. The per-file refs stay on disk as its input and for the icechunk-virtual repos. `assemble_s` is now always about 0 (kept so older results still load); `total_s = open_s + read_s`. The summary checks that every case reads identical numbers. Repeats are interleaved across cases, and repeat 0 is marked `cold`.
 
-**Concurrency.** `run.concurrency` (8, equal to the PBS `ncpus`) caps every layer that can read in parallel, so each case gets the same budget: dask `num_workers` (kerchunk, multi-file netCDF), zarr `async.concurrency` and `threading.max_workers` (zarr, icechunk, icechunk-virtual) and icechunk's Tokio threads (`TOKIO_WORKER_THREADS`). h5netcdf and netcdf4-C have no such setting: they read behind the HDF5 lock, so netCDF stays effectively single-threaded at any N. The value is recorded in the CSV (`concurrency`, `dask_scheduler`), and `era5bench.results` / `--plot` never pool runs at different values. Extra runs, each to its own CSV:
+**Concurrency.** `run.concurrency` (8, equal to the PBS `ncpus`) caps every layer that can read in parallel, so each case gets the same budget: dask `num_workers` (multi-file netCDF), zarr `async.concurrency` and `threading.max_workers` (zarr, kerchunk, icechunk, icechunk-virtual) and icechunk's Tokio threads (`TOKIO_WORKER_THREADS`). h5netcdf and netcdf4-C have no such setting: they read behind the HDF5 lock, so netCDF stays effectively single-threaded at any N. The value is recorded in the CSV (`concurrency`, `dask_scheduler`), and `era5bench.results` / `--plot` never pool runs at different values. Extra runs, each to its own CSV:
 ```bash
 # single-thread baseline: per-core decode + I/O cost; comparing with N=8 shows how each case scales
 qsub -v ARGS="--concurrency 1 --workloads bulk_read" scripts/run_casper.pbs

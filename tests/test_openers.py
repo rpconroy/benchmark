@@ -12,8 +12,8 @@ import xarray as xr
 import yaml
 
 from era5bench.config import load_config
-from era5bench.openers import kerchunk_ref_pairs, kerchunk_storage_options, open_kerchunk_parts
-from era5bench.prep import build_single_refs, copy_icechunk, netcdf_chunks, rechunk_netcdf, write_refs
+from era5bench.openers import kerchunk_combined_url, kerchunk_ref_pairs, kerchunk_storage_options
+from era5bench.prep import build_combined_refs, build_single_refs, copy_icechunk, netcdf_chunks, rechunk_netcdf, write_refs
 from era5bench.runner import main as runner_main
 from era5bench.worker import measure
 from era5bench.workloads import WORKLOADS
@@ -43,8 +43,8 @@ def cfg(tmp_path_factory):
     nc = []
     for i, (_, day) in enumerate(ds.rename({"2m_temperature": "VAR_2T"}).groupby("time.dayofyear")):
         p = str(d / f"t{i}.nc")
-        # Different chunk shape per file, as in d633000: kerchunk cannot merge these into one store.
-        cs = (12, 20, 40) if i == 0 else (8, 24, 36)
+        # One chunk shape for every file, as in the rechunked copies: the kerchunk refs are merged into one file.
+        cs = (12, 20, 40)
         day.to_netcdf(p, engine="h5netcdf", encoding={"VAR_2T": {"zlib": True, "chunksizes": cs}})
         nc.append(p)
 
@@ -54,6 +54,7 @@ def cfg(tmp_path_factory):
                                                                           "longitude": [-125, -65]}},
         "dask": {"chunks": None, "scheduler": "synchronous"},
         "run": {"repeats": 1},
+        "prep": {"kerchunk_refs_name": "all.json"},
         "cases": [
             {"name": "z", "format": "zarr", "platform": "t", "url": zpath, "variable": "2m_temperature"},
             {"name": "n", "format": "netcdf", "platform": "t", "urls": nc, "variable": "VAR_2T"},
@@ -67,8 +68,12 @@ def cfg(tmp_path_factory):
     cpath = d / "cfg.yaml"
     cpath.write_text(yaml.safe_dump(raw))
     c = load_config(cpath)
+    per_file = []
     for nc_url, ref_url in kerchunk_ref_pairs(c.case("k"), c):
-        write_refs(build_single_refs(nc_url), ref_url)
+        per_file.append(build_single_refs(nc_url))
+        write_refs(per_file[-1], ref_url)
+    write_refs(build_combined_refs(per_file, "VAR_2T", remote_protocol="file"), kerchunk_combined_url(c.case("k"), c),
+               tag="combined")
     if HAVE_ICECHUNK:
         copy_icechunk(c.case("z"), c.case("i"), c.subset.time)
     return c
@@ -106,12 +111,16 @@ def test_runner_end_to_end(cfg, tmp_path):
     assert len(df) == len(cfg.cases) and (df["status"] == "ok").all()
 
 
-def test_kerchunk_one_store_per_file_and_join_untimed(cfg):
-    assert len(open_kerchunk_parts(cfg.case("k"), cfg)) == 2  # not one combined store
+def test_kerchunk_is_one_combined_store_read_without_dask(cfg):
+    from era5bench.openers import open_case
+
+    assert len(kerchunk_ref_pairs(cfg.case("k"), cfg)) == 2  # per-file refs are only the input of the combined file
+    ds = open_case(cfg.case("k"), cfg)
+    assert ds.sizes["time"] == 48 and ds["t2m"].chunks is None  # one store, no dask (dask.chunks is null)
     for name in cfg.cases:
         r = measure(cfg, name, "global_field")
         assert r["status"] == "ok" and r["assemble_s"] >= 0
-        assert r["total_s"] == pytest.approx(r["open_s"] + r["read_s"])  # the join is in neither
+        assert r["total_s"] == pytest.approx(r["open_s"] + r["read_s"])
 
 
 def test_kerchunk_remote_fs_async_only_for_remote_data(cfg):
