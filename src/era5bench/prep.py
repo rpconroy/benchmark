@@ -123,6 +123,51 @@ _NC_KEEP = {"zlib", "complevel", "shuffle", "fletcher32", "chunksizes", "contigu
             "compression", "compression_opts"}
 
 
+BLOSC_HDF5_ID = 32001  # registered HDF5 filter id of Blosc (the hdf5plugin package provides it)
+_BLOSC_SHUFFLE = {"none": "NOSHUFFLE", "byte": "SHUFFLE", "bit": "BITSHUFFLE"}
+
+
+def blosc_encoding(spec: dict) -> dict:
+    """xarray/h5netcdf ``encoding`` entries that write a variable with the HDF5 Blosc filter.
+
+    ``spec`` is ``prep.netcdf_blosc`` (``cname``, ``clevel``, ``shuffle`` = none|byte|bit; the defaults are the
+    ARCO zarr's lz4, clevel 5, byte shuffle). HDF5's own shuffle is turned off: Blosc shuffles internally.
+    """
+    import hdf5plugin
+
+    shuffle = getattr(hdf5plugin.Blosc, _BLOSC_SHUFFLE[spec.get("shuffle", "byte")])
+    b = hdf5plugin.Blosc(cname=spec.get("cname", "lz4"), clevel=int(spec.get("clevel", 5)), shuffle=shuffle)
+    return {"compression": b["compression"], "compression_opts": b["compression_opts"], "shuffle": False}
+
+
+def netcdf_filters(url: str, variable: str, storage_options: dict | None = None) -> tuple[tuple[int, tuple], ...]:
+    """HDF5 filter pipeline of ``variable`` as ``(filter id, cd_values)``, e.g. ``(1, (5,))`` for deflate level 5.
+
+    h5py reports plugin filters (Blosc) as ``compression == 'unknown'``, so the filter ids are read directly.
+    """
+    import h5py
+
+    def read(f):
+        pl = f[variable].id.get_create_plist()
+        return tuple((fid, tuple(vals)) for fid, _, vals, _ in (pl.get_filter(i) for i in range(pl.get_nfilters())))
+
+    if protocol_of(url) == "file":
+        with h5py.File(url, "r") as f:
+            return read(f)
+    with fsspec.open(url, "rb", **(storage_options or {})) as fh, h5py.File(fh, "r") as f:
+        return read(f)
+
+
+def has_blosc(filters, spec: dict) -> bool:
+    """True if ``filters`` (from ``netcdf_filters``) holds Blosc with the codec, level and shuffle in ``spec``.
+
+    The first four Blosc parameters (block and type sizes) are filled in by HDF5 when it writes, so only the
+    last three (level, shuffle, codec) are compared.
+    """
+    want = tuple(blosc_encoding(spec)["compression_opts"][4:7])
+    return any(fid == BLOSC_HDF5_ID and tuple(vals[4:7]) == want for fid, vals in filters)
+
+
 def netcdf_chunks(url: str, variable: str, storage_options: dict | None = None) -> tuple[int, ...] | None:
     """On-disk chunk shape of ``variable`` in a netCDF4/HDF5 file (local path or fsspec URL), or None if contiguous."""
     import h5py
@@ -152,30 +197,32 @@ def dap_chunks(url: str, variable: str, timeout: float = 60) -> tuple[int, ...] 
 
 
 def rechunk_netcdf(src: str, dst: str, variable: str, chunks: tuple[int, ...], *, overwrite: bool = False,
-                   replace_stale: bool = False, workers: int = 4) -> None:
+                   replace_stale: bool = False, workers: int = 4, blosc: dict | None = None) -> None:
     """Write ``src`` to ``dst`` with ``variable`` chunked as ``chunks``; everything else is copied unchanged.
 
-    Raw values and attributes are copied as stored (no CF decoding), and the source's compression level and
-    shuffle are kept. The file is written to ``dst + '.tmp'`` and moved into place, so a failed run never
-    leaves a partial file at ``dst``. An existing ``dst`` that already has the target chunking is skipped;
-    one with different chunking ("stale") is replaced only with ``replace_stale`` (stale files only) or
-    ``overwrite`` (everything), and is otherwise an error.
+    Raw values and attributes are copied as stored (no CF decoding). ``variable`` keeps the source's compression
+    (level and shuffle) unless ``blosc`` (``prep.netcdf_blosc``) is given, which recompresses it with the HDF5
+    Blosc filter (needs ``hdf5plugin``). The file is written to ``dst + '.tmp'`` and moved into place, so a
+    failed run never leaves a partial file at ``dst``. An existing ``dst`` that already has the target chunking
+    (and Blosc settings, when ``blosc`` is given) is skipped; one that differs ("stale") is replaced only with
+    ``replace_stale`` (stale files only) or ``overwrite`` (everything), and is otherwise an error.
     """
     import dask
 
     chunks = tuple(int(c) for c in chunks)
     if Path(dst).exists():
-        have = netcdf_chunks(dst, variable)
-        if have == chunks and not overwrite:
-            print(f"[skip] {dst} already has chunks {chunks}")
+        have, filt = netcdf_chunks(dst, variable), netcdf_filters(dst, variable)
+        if have == chunks and (blosc is None or has_blosc(filt, blosc)) and not overwrite:
+            print(f"[skip] {dst} already has chunks {chunks}" + (" and the blosc settings" if blosc else ""))
             return
         if not (overwrite or replace_stale):
-            raise RuntimeError(f"{dst} exists with chunks {have}, not {chunks}; pass --replace-stale (or "
-                               f"--overwrite) to replace it")
-        print(f"[stale] {dst} has chunks {have}; replacing")
+            raise RuntimeError(f"{dst} exists with chunks {have} and filters {[f for f, _ in filt]}, not chunks "
+                               f"{chunks}{' with blosc ' + str(blosc) if blosc else ''}; pass --replace-stale "
+                               f"(or --overwrite) to replace it")
+        print(f"[stale] {dst} has chunks {have}, filters {[f for f, _ in filt]}; replacing")
     Path(dst).parent.mkdir(parents=True, exist_ok=True)
     tmp = dst + ".tmp"
-    print(f"[rechunk] {src} -> {dst}  chunks={chunks}")
+    print(f"[rechunk] {src} -> {dst}  chunks={chunks}" + (f"  compression=blosc{blosc}" if blosc else ""))
     try:
         # Read blocks of whole global fields so every output chunk is written once, whole (no partial-chunk
         # read-modify-write); a handful of 24-step blocks keeps memory to a few hundred MB.
@@ -187,12 +234,18 @@ def rechunk_netcdf(src: str, dst: str, variable: str, chunks: tuple[int, ...], *
                 e = {k: val for k, val in v.encoding.items() if k in _NC_KEEP}
                 if name == variable:
                     e["chunksizes"], e["contiguous"] = chunks, False
+                    if blosc:  # replace the source's zlib/shuffle with the Blosc filter
+                        for k in ("zlib", "complevel", "shuffle", "compression", "compression_opts"):
+                            e.pop(k, None)
+                        e.update(blosc_encoding(blosc))
                 enc[name] = e
             with dask.config.set(scheduler="threads", num_workers=workers):
                 ds.to_netcdf(tmp, engine="h5netcdf", encoding=enc)
         got = netcdf_chunks(tmp, variable)
         if got != chunks:
             raise RuntimeError(f"rechunked file has chunks {got}, expected {chunks}")
+        if blosc and not has_blosc(netcdf_filters(tmp, variable), blosc):
+            raise RuntimeError(f"rechunked file does not carry the blosc filter {blosc}")
         os.replace(tmp, dst)
     finally:
         if Path(tmp).exists():
@@ -200,7 +253,7 @@ def rechunk_netcdf(src: str, dst: str, variable: str, chunks: tuple[int, ...], *
 
 
 def rechunk_netcdf_case(src: Case, dst: Case, chunks: tuple[int, ...], *, overwrite: bool = False,
-                        replace_stale: bool = False) -> None:
+                        replace_stale: bool = False, blosc: dict | None = None) -> None:
     """Rechunk every file of ``src`` into ``dst`` (matched by file name). ``dst`` must be on a local file system."""
     by_name = {os.path.basename(u): u for u in src.urls}
     for d in dst.urls:
@@ -209,7 +262,8 @@ def rechunk_netcdf_case(src: Case, dst: Case, chunks: tuple[int, ...], *, overwr
         name = os.path.basename(d)
         if name not in by_name:
             raise ValueError(f"{dst.name}: {name} has no matching file in {src.name}")
-        rechunk_netcdf(by_name[name], d, src.variable, chunks, overwrite=overwrite, replace_stale=replace_stale)
+        rechunk_netcdf(by_name[name], d, src.variable, chunks, overwrite=overwrite, replace_stale=replace_stale,
+                       blosc=blosc)
 
 
 def copy_netcdf(src: Case, dst: Case, *, write_options: dict | None = None, overwrite: bool = False) -> None:

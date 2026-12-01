@@ -41,3 +41,17 @@ def test_single_repeat_and_missing_bulk(tmp_path):
     df = df[df["workload"] != "bulk_read"]
     paths = make_plots(df, tmp_path)
     assert {p.name for p in paths} == {"startup.png", "read_times.png"}
+
+
+def test_throughput_one_panel_per_run(tmp_path):
+    base = synthetic()
+    runs = []
+    for n, sched, k in [(1, "threads", 0.2), (8, "threads", 1.0), (8, "processes", 0.6)]:
+        d = base.copy()
+        d["read_s"] = d["read_s"] / k
+        d["concurrency"], d["dask_scheduler"] = n, sched
+        runs.append(d)
+    df = pd.concat(runs, ignore_index=True)
+    paths = make_plots(df, tmp_path)
+    assert {p.name for p in paths} == {"startup.png", "throughput.png", "read_times.png"}
+    assert all(p.stat().st_size > 5000 for p in paths)

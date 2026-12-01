@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import os
 import posixpath
+import warnings
 from typing import Any
 
 import fsspec
@@ -50,6 +51,14 @@ def open_zarr_case(case: Case, cfg: Config) -> xr.Dataset:
     )
 
 
+def _register_hdf5_plugins() -> None:
+    """Importing hdf5plugin registers the Blosc HDF5 filter with h5py, which h5netcdf reads through."""
+    try:
+        import hdf5plugin  # noqa: F401
+    except ImportError:
+        warnings.warn("hdf5plugin is not installed: blosc-compressed netCDF files cannot be read", stacklevel=3)
+
+
 def open_netcdf_case(case: Case, cfg: Config) -> xr.Dataset:
     urls = case.urls
     first = urls[0]
@@ -60,6 +69,7 @@ def open_netcdf_case(case: Case, cfg: Config) -> xr.Dataset:
         # OPeNDAP: pass the URLs straight to netCDF4-C.
         return xr.open_mfdataset(urls, engine=case.engine or "netcdf4", **kw)
 
+    _register_hdf5_plugins()
     proto = protocol_of(first)
     if proto == "file":
         return xr.open_mfdataset(urls, engine=case.engine or "h5netcdf", **kw)

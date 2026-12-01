@@ -15,10 +15,13 @@ dask:
   # chunks: {}   -> dask with on-disk chunks for every case.
   chunks: null
   scheduler: threads
-  num_workers: 8        # match the PBS ncpus request
+  num_workers: 8        # only used when run.concurrency is unset; keep equal to it
 
 run:
   repeats: 5
+  # Cap on threads/requests in EVERY layer (dask workers, zarr async concurrency + codec threads, icechunk's
+  # Tokio runtime) so all cases get the same budget. Keep equal to the PBS ncpus. --concurrency N overrides it.
+  concurrency: 8
   timeout_s: 1800
   workloads: [open_only, global_field, point_series, regional_mean, bulk_read]
 
@@ -76,7 +79,8 @@ cases:
   # ---------------- netCDF (d633000 files) ----------------------------------------------------------
   # The published files are NetCDF4 with 27x139x277 (January) and 26x141x282 (February) chunks. The Campaign,
   # Lustre, Boreas and TDS cases below use copies REchunked to prep.netcdf_chunks (1x721x1440, like the ARCO
-  # zarr); the TDS serves the Campaign scratch copy. netcdf-source is the original, used as the prep source.
+  # zarr) and recompressed with Blosc (prep.netcdf_blosc) instead of the original zlib, so the codec matches the
+  # zarr. Reading them needs hdf5plugin. netcdf-source is the original (zlib), used as the prep source.
   - name: netcdf-source
     format: netcdf
     platform: campaign
@@ -115,8 +119,12 @@ cases:
   - name: netcdf-tds
     format: netcdf
     platform: tds
+    enabled: false   # THREDDS (Java netCDF) is not expected to decode the Blosc HDF5 filter the Campaign copy now uses
     # Serves the rechunked files on Campaign scratch (files/exchange/benchmark_test/data/netcdf), so it is
     # chunk-matched too. Needs the TDS to have picked up the files after prep_copy_netcdf.py.
+    # Disabled since those files are Blosc-compressed (prep.netcdf_blosc). To benchmark it again, remove
+    # netcdf_blosc, rerun `prep_all.py --steps netcdf kerchunk virtual check`, and set enabled: true; the
+    # zlib files are then no longer like-for-like with the zarr.
     # Shorter than run.timeout_s: from a laptop TDS took ~80 s to open and ~30 s per timestep, so the heavy
     # workloads may time out. A timed-out workload is not repeated.
     timeout_s: 900
@@ -187,6 +195,9 @@ prep:
   icechunk_targets: [icechunk-lustre, icechunk-campaign]   # icechunk-boreas disabled, see its case
   netcdf_source: netcdf-source
   netcdf_chunks: [1, 721, 1440]   # time, latitude, longitude: same as the ARCO zarr
+  # Compress the rechunked netCDF with the HDF5 Blosc filter, like the ARCO zarr (needs hdf5plugin everywhere
+  # the files are read). Remove this key to keep the source's zlib. Defaults = ARCO's lz4, clevel 5, byte shuffle.
+  netcdf_blosc: {cname: lz4, clevel: 5, shuffle: byte}
   netcdf_targets: [netcdf-lustre, netcdf-campaign, netcdf-boreas]   # first is rechunked from the source, the rest copied from it
   kerchunk_cases: [kerchunk-campaign, kerchunk-lustre, kerchunk-boreas]
   virtual_icechunk_targets: [icechunk-virtual-lustre, icechunk-virtual-campaign]   # built from the kerchunk refs

@@ -8,6 +8,7 @@ local-disk repeats may be served partly from memory.
     python -m era5bench.runner -c config/sites.yaml
     python -m era5bench.runner -c config/sites.yaml --cases zarr-lustre netcdf-lustre --repeats 3
     python -m era5bench.runner -c config/sites.yaml --dry-run
+    python -m era5bench.runner -c config/sites.yaml --concurrency 1 --workloads bulk_read
 """
 
 from __future__ import annotations
@@ -28,12 +29,17 @@ from .workloads import WORKLOADS
 FIELDS = [
     "timestamp", "host", "pbs_jobid", "config", "case", "format", "platform", "workload",
     "repeat", "cold", "status", "open_s", "read_s", "total_s", "assemble_s", "check", "nbytes", "ntime",
-    "dask_chunks", "dask_scheduler", "error",
+    "dask_chunks", "dask_scheduler", "concurrency", "error",
 ]
 
 
-def run_one(config: str, case: str, workload: str, timeout: float) -> dict:
+def run_one(config: str, case: str, workload: str, timeout: float, concurrency: int | None = None,
+            scheduler: str | None = None) -> dict:
     cmd = [sys.executable, "-m", "era5bench.worker", "-c", config, "--case", case, "--workload", workload]
+    if concurrency:
+        cmd += ["--concurrency", str(concurrency)]
+    if scheduler:
+        cmd += ["--scheduler", scheduler]
     try:
         proc = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
     except subprocess.TimeoutExpired:
@@ -54,6 +60,10 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--workloads", nargs="*", choices=list(WORKLOADS), help="default: all")
     p.add_argument("--repeats", type=int, help="override run.repeats")
     p.add_argument("--timeout", type=float, help="per-run timeout seconds; overrides run.timeout_s and any per-case timeout_s")
+    p.add_argument("--concurrency", type=int,
+                   help="cap threads/requests in every layer at N (default run.concurrency); recorded in the CSV")
+    p.add_argument("--scheduler", choices=["threads", "processes", "synchronous"],
+                   help="dask scheduler (default dask.scheduler); 'processes' sidesteps the HDF5 lock for netCDF")
     p.add_argument("-o", "--output", help="CSV path (default results/<config>_<timestamp>.csv)")
     p.add_argument("--dry-run", action="store_true", help="list the matrix and exit")
     a = p.parse_args(argv)
@@ -67,7 +77,9 @@ def main(argv: list[str] | None = None) -> int:
     repeats = a.repeats or int(cfg.run.get("repeats", 5))
     default_timeout = float(cfg.run.get("timeout_s", 1800))
 
-    print(f"{len(cases)} cases x {len(workloads)} workloads x {repeats} repeats")
+    n, scheduler = cfg.parallelism(a.concurrency, a.scheduler)
+    print(f"{len(cases)} cases x {len(workloads)} workloads x {repeats} repeats  "
+          f"(concurrency={n}, dask scheduler={scheduler})")
     for c in cases:
         print(f"  {c.name:24s} {c.format:9s} {c.platform}")
     if a.dry_run:
@@ -89,7 +101,8 @@ def main(argv: list[str] | None = None) -> int:
                 for wl in workloads:
                     if (c.name, wl) in timed_out:
                         continue  # it timed out on an earlier repeat; don't spend the timeout again
-                    res = run_one(str(cfg.path), c.name, wl, a.timeout or c.timeout_s or default_timeout)
+                    res = run_one(str(cfg.path), c.name, wl, a.timeout or c.timeout_s or default_timeout,
+                                  a.concurrency, a.scheduler)
                     row = {
                         "timestamp": dt.datetime.now().isoformat(timespec="seconds"),
                         "host": host,
@@ -102,7 +115,8 @@ def main(argv: list[str] | None = None) -> int:
                         "repeat": rep,
                         "cold": rep == 0,
                         "dask_chunks": json.dumps(cfg.dask.get("chunks")),
-                        "dask_scheduler": cfg.dask.get("scheduler", "threads"),
+                        "dask_scheduler": scheduler,
+                        "concurrency": n if n else "",
                         **res,
                     }
                     w.writerow(row)

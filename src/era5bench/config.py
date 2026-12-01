@@ -51,6 +51,12 @@ class Config:
     run: dict[str, Any] = field(default_factory=dict)
     prep: dict[str, Any] = field(default_factory=dict)
 
+    def parallelism(self, concurrency: int | None = None, scheduler: str | None = None) -> tuple[int | None, str]:
+        """Effective ``(concurrency, dask scheduler)``: an explicit value, else ``run.concurrency``, else
+        ``dask.num_workers`` (older configs). ``None`` means no cap is applied."""
+        n = concurrency or self.run.get("concurrency") or self.dask.get("num_workers")
+        return (int(n) if n else None), (scheduler or self.dask.get("scheduler", "threads"))
+
     def case(self, name: str) -> Case:
         try:
             return self.cases[name]

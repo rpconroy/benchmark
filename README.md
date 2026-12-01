@@ -8,7 +8,7 @@ The test subset is **ERA5 2 m temperature, 2020-01-01 → 2020-02-29** (1440 hou
 | | GCP | Boreas | Campaign | Lustre | TDS |
 |---|---|---|---|---|---|
 | **zarr** (ARCO chunks 1×721×1440, blosc-lz4) | ARCO original | copy | copy | copy | – |
-| **netCDF** (d633000, zlib, **rechunked to 1×721×1440** like the zarr) | – | upload | copy | copy | OPeNDAP (serves the Campaign copy) |
+| **netCDF** (d633000, **rechunked to 1×721×1440** and **blosc-lz4** like the zarr) | – | upload | copy | copy | disabled (THREDDS can't read blosc) |
 | **kerchunk** (one refs file per netCDF file) | – | ✓ | ✓ | ✓ | – |
 | **icechunk** (zarr v3 data model, ARCO chunks, blosc-lz4) | – | disabled (see below) | ✓ | ✓ | – |
 | **icechunk-virtual** (chunks reference the netCDF files, built from the kerchunk refs) | – | – | ✓ | ✓ | – |
@@ -20,7 +20,7 @@ Workloads:
 - `regional_mean`: CONUS box, all timesteps, reduced to a mean.
 - `bulk_read`: sustained throughput. Every point of one week (`subset.bulk_time`), full grid, read in bounded-memory blocks. Reports MB/s of decompressed data, so it is comparable across formats (the other workloads return small results, so their `nbytes` is not storage throughput).
 
-The published d633000 files are chunked 27×139×277 (January) and 26×141×282 (February), unlike ARCO's 1×721×1440, so the staged netCDF copies are rechunked to ARCO's shape (`prep.netcdf_chunks`) to compare like with like. Compression stays zlib (netCDF4 has no lz4) versus the zarr's blosc-lz4. The TDS serves the rechunked Campaign scratch copy (`files/exchange/benchmark_test/data/netcdf`). The original files remain as the disabled case `netcdf-source`.
+The published d633000 files are chunked 27×139×277 (January) and 26×141×282 (February), unlike ARCO's 1×721×1440, so the staged netCDF copies are rechunked to ARCO's shape (`prep.netcdf_chunks`) to compare like with like. They are also recompressed from zlib to the HDF5 Blosc filter with the zarr's settings (`prep.netcdf_blosc`: lz4, clevel 5, byte shuffle; `hdf5plugin` is needed to write and read them, and kerchunk turns the filter into a numcodecs `blosc` entry), so the codec matches the zarr. Remove `prep.netcdf_blosc` to keep zlib. The TDS serves the rechunked Campaign scratch copy (`files/exchange/benchmark_test/data/netcdf`) but is not expected to decode the Blosc filter, so `netcdf-tds` is disabled (see its case for how to bring it back with zlib). The original files remain as the disabled case `netcdf-source`.
 
 ## Setup (Casper)
 ```bash
@@ -44,7 +44,7 @@ python scripts/prep_copy_icechunk.py   # Icechunk repos (zarr v3) built from the
 python scripts/prep_copy_netcdf.py     # d633000 rechunked to 1x721x1440 -> Lustre; then copied to Campaign, Boreas
 python scripts/prep_kerchunk.py        # one refs JSON per netCDF file, for Campaign / Lustre / Boreas
 python scripts/prep_virtual_icechunk.py  # virtual Icechunk repos (references into the netCDF files) from those refs -> Lustre, Campaign
-python scripts/check_netcdf_chunks.py  # every staged netCDF file (and the TDS) has the target chunking
+python scripts/check_netcdf_chunks.py  # every staged netCDF file has the target chunking and blosc settings (and the TDS reports the chunking)
 ```
 Everything is skipped if it is already staged. `prep_all.py` also replaces netCDF files that have the wrong chunking (for example the original files that used to sit on Lustre) and, if it changed any, regenerates the kerchunk refs, because refs for old files would point at the wrong bytes. Its last step reads one timestep from every case and checks they all return the same value. `--skip zarr icechunk` leaves steps out; `--overwrite` redoes everything.
 
@@ -62,6 +62,15 @@ python -m era5bench.results results/sites_*.csv --plot [DIR] [--theme dark]     
 ```
 `--plot` writes `startup.png` (open time), `throughput.png` (`bulk_read` MB/s) and `read_times.png` (per access pattern): dot = median of warm repeats, line = min-max, diamond = first (cold) run, log axis, colour = platform.
 Each measurement has a timeout: `run.timeout_s` (1800 s), a per-case `timeout_s` where set (`netcdf-tds`: 900 s), or `--timeout` on the command line, which overrides both. A case/workload that times out is recorded once and not repeated. Each measurement runs in a fresh Python process and records `open_s`, `read_s` and `total_s`, plus a `check` value. kerchunk opens one refs file per netCDF file (the monthly files have different chunk shapes, so kerchunk cannot merge them into one store) and joins the datasets in xarray. That join is timed separately as `assemble_s` and is not part of `open_s`, `read_s` or `total_s` (`total_s = open_s + read_s`). Because the join needs dask, the kerchunk cases use dask on the on-disk chunks, like the multi-file netCDF cases. The summary checks that every case reads identical numbers. Repeats are interleaved across cases, and repeat 0 is marked `cold`.
+
+**Concurrency.** `run.concurrency` (8, equal to the PBS `ncpus`) caps every layer that can read in parallel, so each case gets the same budget: dask `num_workers` (kerchunk, multi-file netCDF), zarr `async.concurrency` and `threading.max_workers` (zarr, icechunk, icechunk-virtual) and icechunk's Tokio threads (`TOKIO_WORKER_THREADS`). h5netcdf and netcdf4-C have no such setting: they read behind the HDF5 lock, so netCDF stays effectively single-threaded at any N. The value is recorded in the CSV (`concurrency`, `dask_scheduler`), and `era5bench.results` / `--plot` never pool runs at different values. Extra runs, each to its own CSV:
+```bash
+# single-thread baseline: per-core decode + I/O cost; comparing with N=8 shows how each case scales
+qsub -v ARGS="--concurrency 1 --workloads bulk_read" scripts/run_casper.pbs
+# netCDF without the HDF5 lock (separate processes instead of threads): a variant, not the headline
+qsub -v ARGS="--scheduler processes --cases netcdf-lustre netcdf-boreas --workloads bulk_read" scripts/run_casper.pbs
+```
+`throughput.png` then has one panel per run on a shared axis; `startup.png` and `read_times.png` use the headline run (highest N on dask threads).
 
 **Caveat:** we can't drop the OS page cache without root, so warm repeats on Campaign and Lustre may be partly served from node memory. Compare `cold` against warm, or spread repeats across jobs and nodes.
 

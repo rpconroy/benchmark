@@ -5,7 +5,7 @@
 #PBS -l select=1:ncpus=8:mem=12GB
 #PBS -l walltime=12:00:00
 #PBS -j oe
-# Keep ncpus == dask.num_workers in config/sites.yaml.
+# Keep ncpus == run.concurrency in config/sites.yaml.
 #
 # Submit from the repo root:   qsub scripts/run_casper.pbs
 # Subset of cases/workloads:   qsub -v ARGS="--cases zarr-lustre netcdf-lustre --repeats 3" scripts/run_casper.pbs

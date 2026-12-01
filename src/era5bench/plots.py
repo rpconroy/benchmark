@@ -22,6 +22,8 @@ import pandas as pd  # noqa: E402
 from matplotlib.lines import Line2D  # noqa: E402
 from matplotlib.ticker import FuncFormatter, NullFormatter  # noqa: E402
 
+from .results import with_run_label  # noqa: E402
+
 DPI = 150
 FORMAT_ORDER = ["zarr", "icechunk", "icechunk-virtual", "kerchunk", "netcdf"]
 PLATFORM_ORDER = ["gcp", "boreas", "campaign", "lustre", "tds"]  # fixed categorical slots 1-5, never cycled
@@ -111,8 +113,8 @@ def _layout(rows: list[dict]) -> tuple[list[tuple], float]:
     return items, y
 
 
-def _xlim(stats: dict[str, dict]) -> tuple[float, float]:
-    vals = [v for s in stats.values() for v in (s["center"], s["lo"], s["hi"], s["cold"]) if v]
+def _xlim(*all_stats: dict[str, dict]) -> tuple[float, float]:
+    vals = [v for stats in all_stats for s in stats.values() for v in (s["center"], s["lo"], s["hi"], s["cold"]) if v]
     lo, hi = min(vals), max(vals)
     xmin = 10 ** math.floor(math.log10(lo / 3))  # room for a value label left of the dot
     xmax = hi * 4  # headroom for the value labels
@@ -135,9 +137,9 @@ def _style_axes(ax, th: dict) -> None:
     ax.set_axisbelow(True)
 
 
-def _panel(ax, items, ymax, stats, colors, th, *, xlabel, show_names=True, show_headers=True):
+def _panel(ax, items, ymax, stats, colors, th, *, xlabel, show_names=True, show_headers=True, xlim=None):
     _style_axes(ax, th)
-    xmin, xmax = _xlim(stats) if stats else (1, 10)
+    xmin, xmax = xlim or (_xlim(stats) if stats else (1, 10))
     ax.set_xlim(xmin, xmax)
     ax.set_ylim(ymax - 0.4, -0.7)
     ax.set_xlabel(xlabel, color=th["ink2"], fontsize=9)
@@ -192,8 +194,9 @@ def _legend(fig, colors, all_stats, th, y_platforms, y_keys):
     fig.legend(handles=keys, bbox_to_anchor=(0.01, y_keys), ncol=len(keys), **kw)
 
 
-def _figure(title, subtitle, rows, panels, colors, th, path, *, xlabel):
-    """``panels``: list of (panel title or None, stats dict). Shares the row layout across panels."""
+def _figure(title, subtitle, rows, panels, colors, th, path, *, xlabel, share_x=False):
+    """``panels``: list of (panel title or None, stats dict). Shares the row layout across panels, and the
+    x range too when ``share_x`` (so panels of the same quantity are directly comparable)."""
     items, ymax = _layout(rows)
     n = len(panels)
     head = 1.6 + (0.3 if any(t for t, _ in panels) else 0.0)  # title, subtitle, two legend rows, panel titles
@@ -204,8 +207,10 @@ def _figure(title, subtitle, rows, panels, colors, th, path, *, xlabel):
     axes = fig.subplots(1, n, sharey=True, squeeze=False,
                         gridspec_kw=dict(left=left_w, right=0.985, bottom=0.65 / height, top=top,
                                          wspace=0.08))[0]
+    xlim = _xlim(*[st for _, st in panels if st]) if share_x and any(st for _, st in panels) else None
     for i, (ax, (ptitle, stats)) in enumerate(zip(axes, panels)):
-        _panel(ax, items, ymax, stats, colors, th, xlabel=xlabel, show_names=i == 0, show_headers=i == 0)
+        _panel(ax, items, ymax, stats, colors, th, xlabel=xlabel, show_names=i == 0, show_headers=i == 0,
+               xlim=xlim)
         if ptitle:
             ax.set_title(ptitle, loc="left", color=th["ink"], fontsize=10, fontweight="bold", pad=6)
     fig.text(0.01, 1 - 0.28 / height, title, color=th["ink"], fontsize=13, fontweight="bold", va="center")
@@ -216,18 +221,33 @@ def _figure(title, subtitle, rows, panels, colors, th, path, *, xlabel):
     return Path(path)
 
 
+def _runs(df: pd.DataFrame) -> list[str]:
+    """Run labels ordered dask-threads first, then by concurrency (the highest-N threads run is last of those)."""
+    r = df[["run", "concurrency", "dask_scheduler"]].drop_duplicates()
+    r = r.assign(_off=r["dask_scheduler"].ne("threads"), _n=pd.to_numeric(r["concurrency"], errors="coerce").fillna(0))
+    return list(r.sort_values(["_off", "_n"])["run"])
+
+
 def make_plots(df: pd.DataFrame, outdir: str | Path, theme: str = "light") -> list[Path]:
-    """Write startup.png, throughput.png and read_times.png to ``outdir`` (those with data). Returns the paths."""
+    """Write startup.png, throughput.png and read_times.png to ``outdir`` (those with data). Returns the paths.
+
+    Runs at different concurrency are never pooled. Startup and read times use the headline run (the highest
+    concurrency on dask threads); throughput gets one panel per run on a shared axis.
+    """
     th = THEMES[theme]
     out = Path(outdir)
     out.mkdir(parents=True, exist_ok=True)
-    rows = _rows(df)
+    df = with_run_label(df)
+    runs = _runs(df)
+    threaded = [r for r in runs if not df.loc[df["run"] == r, "dask_scheduler"].iloc[0] != "threads"]
+    main = df[df["run"] == (threaded or runs)[-1]]
     colors = _platform_colors(df, th)
     written: list[Path] = []
 
     # 1. Startup: time to open the store and parse metadata.
-    sel = df[df["workload"] == "open_only"]
-    sel = sel if len(sel) else df
+    sel = main[main["workload"] == "open_only"]
+    sel = sel if len(sel) else main
+    rows = _rows(sel)
     st = _stats(sel, sel["open_s"])
     if st:
         written.append(_figure(
@@ -238,19 +258,26 @@ def make_plots(df: pd.DataFrame, outdir: str | Path, theme: str = "light") -> li
     bulk = df[df["workload"] == "bulk_read"]
     if len(bulk):
         mbps = bulk["nbytes"] / 1e6 / bulk["read_s"]
-        st = _stats(bulk, mbps)
-        if st:
+        panels = []
+        for r in runs:
+            m = bulk["run"] == r
+            st = _stats(bulk[m], mbps[m])
+            if st:
+                panels.append((r if len(runs) > 1 else None, st))
+        if panels:
             written.append(_figure(
                 "Sustained read throughput",
-                "Decompressed data delivered by a full-grid, multi-day read (MB/s, log scale). Higher is faster.",
-                rows, [(None, st)], colors, th, out / "throughput.png", xlabel="throughput (MB/s)"))
+                "Decompressed data delivered by a full-grid, multi-day read (MB/s, log scale). Higher is faster."
+                + (" N = concurrency cap per layer." if len(panels) > 1 else ""),
+                _rows(bulk), panels, colors, th, out / "throughput.png", xlabel="throughput (MB/s)",
+                share_x=True))
     else:
         print("[plots] no bulk_read runs in these CSVs; throughput chart skipped")
 
     # 3. Read time per workload (latency of a specific access pattern).
     panels = []
     for w in READ_WORKLOADS:
-        sel = df[df["workload"] == w]
+        sel = main[main["workload"] == w]
         if len(sel):
             st = _stats(sel, sel["read_s"])
             if st:
@@ -258,5 +285,5 @@ def make_plots(df: pd.DataFrame, outdir: str | Path, theme: str = "light") -> li
     if panels:
         written.append(_figure(
             "Read time by access pattern", "Time to read after opening (seconds, log scale). Lower is faster.",
-            rows, panels, colors, th, out / "read_times.png", xlabel="read time (s)"))
+            _rows(main), panels, colors, th, out / "read_times.png", xlabel="read time (s)"))
     return written

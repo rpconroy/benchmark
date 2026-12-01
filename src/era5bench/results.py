@@ -10,32 +10,53 @@ from __future__ import annotations
 import argparse
 import sys
 
+import numpy as np
 import pandas as pd
 
 
+def with_run_label(df: pd.DataFrame) -> pd.DataFrame:
+    """Add ``run`` ("N=8", "N=1", "N=8, dask processes", or "default" for CSVs from before the concurrency
+    column), so runs at different concurrency never get pooled. Idempotent."""
+    if "run" in df:
+        return df
+    df = df.copy()
+    if "concurrency" not in df:
+        df["concurrency"] = np.nan
+    if "dask_scheduler" not in df:
+        df["dask_scheduler"] = "threads"
+    df["dask_scheduler"] = df["dask_scheduler"].fillna("threads")
+    n = pd.to_numeric(df["concurrency"], errors="coerce")
+    sched = df["dask_scheduler"].where(df["dask_scheduler"] == "threads", ", dask " + df["dask_scheduler"])
+    sched = sched.where(df["dask_scheduler"] != "threads", "")
+    df["run"] = np.where(n.notna(), "N=" + n.fillna(0).astype(int).astype(str) + sched, "default")
+    return df
+
+
 def load(paths: list[str]) -> pd.DataFrame:
-    return pd.concat([pd.read_csv(p) for p in paths], ignore_index=True)
+    return with_run_label(pd.concat([pd.read_csv(p) for p in paths], ignore_index=True))
 
 
 def summarise(df: pd.DataFrame, metric: str = "total_s", warm_only: bool = False) -> pd.DataFrame:
+    df = with_run_label(df)
     ok = df[df["status"] == "ok"]
     if warm_only:
         ok = ok[~ok["cold"].astype(str).str.lower().eq("true")]
-    g = ok.groupby(["workload", "format", "platform", "case"])[metric]
+    g = ok.groupby(["workload", "run", "format", "platform", "case"])[metric]
     out = g.agg(["count", "median", "min", "max"]).reset_index()
     cold = (
         df[(df["status"] == "ok") & df["cold"].astype(str).str.lower().eq("true")]
-        .groupby(["workload", "case"])[metric].median().rename("cold").reset_index()
+        .groupby(["workload", "run", "case"])[metric].median().rename("cold").reset_index()
     )
-    out = out.merge(cold, on=["workload", "case"], how="left") if not warm_only else out
-    return out.sort_values(["workload", "median"])
+    out = out.merge(cold, on=["workload", "run", "case"], how="left") if not warm_only else out
+    return out.sort_values(["workload", "run", "median"])
 
 
 def check_consistency(df: pd.DataFrame, rtol: float = 1e-4) -> pd.DataFrame:
-    """Per workload: each case's check value and its relative difference from the median across cases."""
+    """Per workload and run: each case's check value and its relative difference from the median across cases."""
+    df = with_run_label(df)
     ok = df[(df["status"] == "ok") & (df["workload"] != "open_only")]
-    per = ok.groupby(["workload", "case"])["check"].median().reset_index()
-    ref = per.groupby("workload")["check"].transform("median")
+    per = ok.groupby(["workload", "run", "case"])["check"].median().reset_index()
+    ref = per.groupby(["workload", "run"])["check"].transform("median")
     per["rel_diff"] = (per["check"] - ref).abs() / ref.abs()
     per["consistent"] = per["rel_diff"] <= rtol
     return per

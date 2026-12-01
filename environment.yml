@@ -12,6 +12,7 @@ dependencies:
   - netcdf4
   - h5netcdf
   - h5py
+  - hdf5plugin   # Blosc filter for the netCDF copies (prep.netcdf_blosc); readers import it
   - fsspec
   - s3fs
   - gcsfs

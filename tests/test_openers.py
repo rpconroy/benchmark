@@ -3,6 +3,8 @@ then check that every case returns identical values for every workload."""
 
 from __future__ import annotations
 
+import json
+
 import numpy as np
 import pandas as pd
 import pytest
@@ -151,3 +153,41 @@ def test_rechunk_netcdf_keeps_data_and_compression(cfg, tmp_path):
         rechunk_netcdf(src, dst, "VAR_2T", (6, nlat, nlon))
     rechunk_netcdf(src, dst, "VAR_2T", (6, nlat, nlon), overwrite=True)
     assert netcdf_chunks(dst, "VAR_2T") == (6, nlat, nlon)
+
+
+BLOSC = {"cname": "lz4", "clevel": 5, "shuffle": "byte"}
+
+
+def test_rechunk_netcdf_to_blosc(cfg, tmp_path):
+    """Recompressing to Blosc: values kept, zlib replaced, settings checked, zlib files count as stale, and the
+    kerchunk refs of the new file read back identically."""
+    pytest.importorskip("hdf5plugin")
+    import h5py
+    from era5bench.prep import BLOSC_HDF5_ID, has_blosc, netcdf_filters
+
+    src = cfg.case("n").urls[0]
+    dst = str(tmp_path / "re.nc")
+    assert not has_blosc(netcdf_filters(src, "VAR_2T"), BLOSC)                  # the source is zlib
+    rechunk_netcdf(src, dst, "VAR_2T", (1, 73, 144), blosc=BLOSC)
+    filt = netcdf_filters(dst, "VAR_2T")
+    assert [f for f, _ in filt] == [BLOSC_HDF5_ID]                              # blosc only: no zlib, no HDF5 shuffle
+    assert has_blosc(filt, BLOSC) and not has_blosc(filt, {**BLOSC, "clevel": 9})
+    with h5py.File(src) as a, h5py.File(dst) as b:
+        assert (a["VAR_2T"][:] == b["VAR_2T"][:]).all()
+    rechunk_netcdf(src, dst, "VAR_2T", (1, 73, 144), blosc=BLOSC)               # already right: skipped
+    with pytest.raises(RuntimeError, match="--replace-stale"):                  # other level: stale
+        rechunk_netcdf(src, dst, "VAR_2T", (1, 73, 144), blosc={**BLOSC, "clevel": 9})
+    rechunk_netcdf(src, dst, "VAR_2T", (1, 73, 144), blosc={**BLOSC, "clevel": 9}, replace_stale=True)
+    assert has_blosc(netcdf_filters(dst, "VAR_2T"), {**BLOSC, "clevel": 9})
+
+    zl = str(tmp_path / "zl.nc")                                                # a zlib file is stale for blosc
+    rechunk_netcdf(src, zl, "VAR_2T", (1, 73, 144))
+    with pytest.raises(RuntimeError, match="--replace-stale"):
+        rechunk_netcdf(src, zl, "VAR_2T", (1, 73, 144), blosc=BLOSC)
+    rechunk_netcdf(src, zl, "VAR_2T", (1, 73, 144), blosc=BLOSC, replace_stale=True)
+    assert has_blosc(netcdf_filters(zl, "VAR_2T"), BLOSC)
+
+    refs = build_single_refs(dst)                                               # kerchunk keeps it readable
+    assert refs["refs"]["VAR_2T/.zarray"]
+    z = json.loads(refs["refs"]["VAR_2T/.zarray"])
+    assert any(f["id"] == "blosc" for f in (z.get("filters") or [])) or (z.get("compressor") or {}).get("id") == "blosc"
