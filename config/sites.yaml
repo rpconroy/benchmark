@@ -30,8 +30,9 @@ run:
 
 # Shared settings (YAML anchors)
 x-paths:
-  # Objects we upload under era5bench/ are private, so Boreas cases read with credentials (default AWS profile).
-  boreas_auth: &boreas_auth {profile: default, endpoint_url: "https://boreas.hpc.ucar.edu"}
+  # era5bench/ on Boreas is publicly readable (bucket policy), so reads are unsigned. Writes still use
+  # prep.write_options.boreas (credentials).
+  boreas_auth: &boreas_auth {anon: true, endpoint_url: "https://boreas.hpc.ucar.edu"}
 
 cases:
   # ---------------- zarr (ARCO-ERA5 chunking: time=1, full 721x1440 grid, blosc-lz4) ----

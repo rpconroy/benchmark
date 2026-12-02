@@ -28,7 +28,7 @@ Unverified values live in `config/sites.yaml` and are marked `# TODO(verify)`. A
 
 ## Known facts (confirmed by the user)
 - GCP source: Google ARCO-ERA5, `gs://gcp-public-data-arco-era5`, read anonymously.
-- Boreas endpoint: `https://boreas.hpc.ucar.edu`, bucket `gdex-data2`. Reads of the rest of the bucket are anonymous, but objects we upload under `era5bench/` are private, so the benchmark Boreas cases read with credentials (the `default` AWS profile in `~/.aws/credentials`). Writes use the same profile.
+- Boreas endpoint: `https://boreas.hpc.ucar.edu`, bucket `gdex-data2`. Reads are anonymous: the rest of the bucket is public, and the user added a bucket policy making `era5bench/` publicly readable too, so the benchmark Boreas cases use `anon: true` (unsigned). Writes still need credentials (`prep.write_options.boreas`, the `default` AWS profile in `~/.aws/credentials`).
 - The zarr copies on Boreas, Campaign and Lustre are copies of the **ARCO subset**, so chunking stays identical to GCP.
 - d633000 netCDF on campaign: `/glade/campaign/collections/gdex/data/d633000/`.
 - Writable campaign scratch, where this repo is cloned: `/glade/campaign/collections/gdex/data/exchange/benchmark_test`.
