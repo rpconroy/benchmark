@@ -25,6 +25,9 @@ run:
   timeout_s: 1800
   workloads: [open_only, global_field, point_series, regional_mean, bulk_read]
 
+# The "flash" platform is Campaign flash storage (/glade/campaign/flash_test/gdex/era5bench/<format>/...), a full
+# copy of every format next to the Campaign and Lustre ones.
+
 # Shared settings (YAML anchors)
 x-paths:
   # Objects we upload under era5bench/ are private, so Boreas cases read with credentials (default AWS profile).
@@ -59,6 +62,12 @@ cases:
     url: /lustre/desc1/gdex/work/rpconroy/benchmark/zarr/era5_2t_202001-202002.zarr
     variable: 2m_temperature
 
+  - name: zarr-flash
+    format: zarr
+    platform: flash
+    url: /glade/campaign/flash_test/gdex/era5bench/zarr/era5_2t_202001-202002.zarr
+    variable: 2m_temperature
+
   # ---------------- icechunk-virtual (references into the netCDF files, via the kerchunk refs) ---
   # The repo holds no data: its chunks point at byte ranges in the netCDF files of the kerchunk case named in
   # virtual_from, so it must be rebuilt whenever those files change. Local files only (not Boreas).
@@ -75,6 +84,13 @@ cases:
     url: /lustre/desc1/gdex/work/rpconroy/benchmark/icechunk_virtual/era5_2t_202001-202002
     variable: VAR_2T
     virtual_from: kerchunk-lustre
+
+  - name: icechunk-virtual-flash
+    format: icechunk-virtual
+    platform: flash
+    url: /glade/campaign/flash_test/gdex/era5bench/icechunk_virtual/era5_2t_202001-202002
+    variable: VAR_2T
+    virtual_from: kerchunk-flash
 
   # ---------------- netCDF (d633000 files) ----------------------------------------------------------
   # The published files are NetCDF4 with 27x139x277 (January) and 26x141x282 (February) chunks. The Campaign,
@@ -105,6 +121,14 @@ cases:
     urls:
       - /lustre/desc1/gdex/work/rpconroy/benchmark/netcdf/e5.oper.an.sfc.128_167_2t.ll025sc.2020010100_2020013123.nc
       - /lustre/desc1/gdex/work/rpconroy/benchmark/netcdf/e5.oper.an.sfc.128_167_2t.ll025sc.2020020100_2020022923.nc
+
+  - name: netcdf-flash
+    format: netcdf
+    platform: flash
+    variable: VAR_2T
+    urls:
+      - /glade/campaign/flash_test/gdex/era5bench/netcdf/e5.oper.an.sfc.128_167_2t.ll025sc.2020010100_2020013123.nc
+      - /glade/campaign/flash_test/gdex/era5bench/netcdf/e5.oper.an.sfc.128_167_2t.ll025sc.2020020100_2020022923.nc
 
   - name: netcdf-boreas
     format: netcdf
@@ -157,6 +181,13 @@ cases:
     netcdf_case: netcdf-lustre
     refs_dir: /lustre/desc1/gdex/work/rpconroy/benchmark/kerchunk_rechunked/lustre
 
+  - name: kerchunk-flash
+    format: kerchunk
+    platform: flash
+    variable: VAR_2T
+    netcdf_case: netcdf-flash
+    refs_dir: /glade/campaign/flash_test/gdex/era5bench/kerchunk_rechunked/flash
+
   - name: kerchunk-boreas
     format: kerchunk
     platform: boreas
@@ -187,21 +218,27 @@ cases:
     url: /lustre/desc1/gdex/work/rpconroy/benchmark/icechunk/era5_2t_202001-202002
     variable: 2m_temperature
 
+  - name: icechunk-flash
+    format: icechunk
+    platform: flash
+    url: /glade/campaign/flash_test/gdex/era5bench/icechunk/era5_2t_202001-202002
+    variable: 2m_temperature
+
 prep:
   zarr_format: 2          # same as ARCO
   zarr_source: zarr-gcp
-  zarr_targets: [zarr-lustre, zarr-campaign, zarr-boreas]   # first is copied from GCS, the rest from it
+  zarr_targets: [zarr-lustre, zarr-campaign, zarr-boreas, zarr-flash]   # first is copied from GCS, the rest from it
   icechunk_source: zarr-lustre   # staged zarr copy (run prep_copy_zarr.py first)
-  icechunk_targets: [icechunk-lustre, icechunk-campaign]   # icechunk-boreas disabled, see its case
+  icechunk_targets: [icechunk-lustre, icechunk-campaign, icechunk-flash]   # icechunk-boreas disabled, see its case
   netcdf_source: netcdf-source
   netcdf_chunks: [1, 721, 1440]   # time, latitude, longitude: same as the ARCO zarr
   # Compress the rechunked netCDF with the HDF5 Blosc filter, like the ARCO zarr (needs hdf5plugin everywhere
   # the files are read). Remove this key to keep the source's zlib. Defaults = ARCO's lz4, clevel 5, byte shuffle.
   netcdf_blosc: {cname: lz4, clevel: 5, shuffle: byte}
-  netcdf_targets: [netcdf-lustre, netcdf-campaign, netcdf-boreas]   # first is rechunked from the source, the rest copied from it
-  kerchunk_cases: [kerchunk-campaign, kerchunk-lustre, kerchunk-boreas]
+  netcdf_targets: [netcdf-lustre, netcdf-campaign, netcdf-boreas, netcdf-flash]   # first is rechunked from the source, the rest copied from it
+  kerchunk_cases: [kerchunk-campaign, kerchunk-lustre, kerchunk-boreas, kerchunk-flash]
   kerchunk_refs_name: era5_2t_202001-202002.json   # the combined refs file, written into each kerchunk case's refs_dir
-  virtual_icechunk_targets: [icechunk-virtual-lustre, icechunk-virtual-campaign]   # built from the kerchunk refs
+  virtual_icechunk_targets: [icechunk-virtual-lustre, icechunk-virtual-campaign, icechunk-virtual-flash]   # built from the kerchunk refs
   write_options:
     # Credentials for writing to Boreas: an AWS profile (in ~/.aws/credentials) or AWS_* env vars.
     boreas: {profile: default, endpoint_url: "https://boreas.hpc.ucar.edu"}

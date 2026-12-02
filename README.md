@@ -5,13 +5,15 @@ This repo benchmarks ERA5 read performance across formats (zarr, kerchunk, Icech
 The test subset is **ERA5 2 m temperature, 2020-01-01 → 2020-02-29** (1440 hourly steps, 0.25°, ~6 GB). Project rules and the list of open questions are in [CLAUDE.md](CLAUDE.md).
 
 ## Matrix
-| | GCP | Boreas | Campaign | Lustre | TDS |
-|---|---|---|---|---|---|
-| **zarr** (ARCO chunks 1×721×1440, blosc-lz4) | ARCO original | copy | copy | copy | – |
-| **netCDF** (d633000, **rechunked to 1×721×1440** and **blosc-lz4** like the zarr) | – | upload | copy | copy | disabled (THREDDS can't read blosc) |
-| **kerchunk** (one combined refs file for all netCDF files) | – | ✓ | ✓ | ✓ | – |
-| **icechunk** (zarr v3 data model, ARCO chunks, blosc-lz4) | – | disabled (see below) | ✓ | ✓ | – |
-| **icechunk-virtual** (chunks reference the netCDF files, built from the kerchunk refs) | – | – | ✓ | ✓ | – |
+| | GCP | Boreas | Campaign | Lustre | TDS | Flash |
+|---|---|---|---|---|---|---|
+| **zarr** (ARCO chunks 1×721×1440, blosc-lz4) | ARCO original | copy | copy | copy | – | copy |
+| **netCDF** (d633000, **rechunked to 1×721×1440** and **blosc-lz4** like the zarr) | – | upload | copy | copy | disabled (THREDDS can't read blosc) | copy |
+| **kerchunk** (one combined refs file for all netCDF files) | – | ✓ | ✓ | ✓ | – | ✓ |
+| **icechunk** (zarr v3 data model, ARCO chunks, blosc-lz4) | – | disabled (see below) | ✓ | ✓ | – | ✓ |
+| **icechunk-virtual** (chunks reference the netCDF files, built from the kerchunk refs) | – | – | ✓ | ✓ | – | ✓ |
+
+`flash` is Campaign flash storage, `/glade/campaign/flash_test/gdex/era5bench/<format>/...`: a full copy of every format, staged by the same prep steps (it is just one more target in each `prep.*_targets` list).
 
 Workloads:
 - `open_only`: open the store and parse metadata.
@@ -72,7 +74,13 @@ qsub -v ARGS="--scheduler processes --cases netcdf-lustre netcdf-boreas --worklo
 ```
 `throughput.png` then has one panel per run on a shared axis; `startup.png` and `read_times.png` use the headline run (highest N on dask threads).
 
-**Caveat:** we can't drop the OS page cache without root, so warm repeats on Campaign and Lustre may be partly served from node memory. Compare `cold` against warm, or spread repeats across jobs and nodes.
+**Page cache.** Without care, repeats on Campaign and Lustre are served from the node's memory (the prep steps and earlier repeats leave the files cached), which flatters local storage. `--drop-cache` evicts every local file a case reads (`posix_fadvise(DONTNEED)`, no root needed, Linux only) before each measurement, so every repeat reads from storage. The CSV records `drop_cache` and the cached MB before and after eviction (`resident_before_mb`, `resident_after_mb`; after should be about 0, otherwise eviction did not work on that filesystem). Cold-cache runs get their own label (`N=8, cold cache`) and are never pooled with warm ones. Remote stores (GCS, Boreas, TDS) have no local cache to drop. Check a filesystem first:
+```bash
+python -m era5bench.cache -c config/sites.yaml --cases zarr-lustre netcdf-lustre --check-only   # MB cached now
+python -m era5bench.cache -c config/sites.yaml --cases zarr-lustre netcdf-lustre                # evict, then report
+qsub -v ARGS="--drop-cache" scripts/run_casper.pbs                                              # full cold-cache run
+```
+Eviction only affects the node it runs on, so run it on the node that does the benchmark. Run on a compute node, not the shared login node.
 
 ## Laptop smoke test
 ```bash

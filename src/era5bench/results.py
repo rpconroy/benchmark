@@ -15,7 +15,7 @@ import pandas as pd
 
 
 def with_run_label(df: pd.DataFrame) -> pd.DataFrame:
-    """Add ``run`` ("N=8", "N=1", "N=8, dask processes", or "default" for CSVs from before the concurrency
+    """Add ``run`` ("N=8", "N=1", "N=8, dask processes", "N=8, cold cache", or "default" for CSVs from before the concurrency
     column), so runs at different concurrency never get pooled. Idempotent."""
     if "run" in df:
         return df
@@ -29,6 +29,9 @@ def with_run_label(df: pd.DataFrame) -> pd.DataFrame:
     sched = df["dask_scheduler"].where(df["dask_scheduler"] == "threads", ", dask " + df["dask_scheduler"])
     sched = sched.where(df["dask_scheduler"] != "threads", "")
     df["run"] = np.where(n.notna(), "N=" + n.fillna(0).astype(int).astype(str) + sched, "default")
+    if "drop_cache" in df:  # runs with the page cache evicted are a different experiment: never pool with warm
+        dropped = df["drop_cache"].astype(str).str.lower().eq("true")
+        df["run"] = np.where(dropped, df["run"] + ", cold cache", df["run"])
     return df
 
 

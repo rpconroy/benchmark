@@ -2,8 +2,9 @@
 
 Repeats are the outermost loop, so cases are interleaved in time. That way slow
 drift (filesystem load, network) doesn't bias any one case. Repeat 0 is flagged
-``cold``. Note that the OS page cache can't be dropped without root, so later
-local-disk repeats may be served partly from memory.
+``cold``. The OS page cache can't be dropped without root, so later local-disk
+repeats may be served partly from memory; ``--drop-cache`` evicts each case's files
+(posix_fadvise, no root) before every measurement and records the residency check.
 
     python -m era5bench.runner -c config/sites.yaml
     python -m era5bench.runner -c config/sites.yaml --cases zarr-lustre netcdf-lustre --repeats 3
@@ -23,13 +24,15 @@ import subprocess
 import sys
 from pathlib import Path
 
+from .cache import drop as cache_drop
 from .config import load_config
 from .workloads import WORKLOADS
 
 FIELDS = [
     "timestamp", "host", "pbs_jobid", "config", "case", "format", "platform", "workload",
     "repeat", "cold", "status", "open_s", "read_s", "total_s", "assemble_s", "check", "nbytes", "ntime",
-    "dask_chunks", "dask_scheduler", "concurrency", "error",
+    "dask_chunks", "dask_scheduler", "concurrency", "drop_cache", "resident_before_mb", "resident_after_mb",
+    "error",
 ]
 
 
@@ -64,6 +67,9 @@ def main(argv: list[str] | None = None) -> int:
                    help="cap threads/requests in every layer at N (default run.concurrency); recorded in the CSV")
     p.add_argument("--scheduler", choices=["threads", "processes", "synchronous"],
                    help="dask scheduler (default dask.scheduler); 'processes' sidesteps the HDF5 lock for netCDF")
+    p.add_argument("--drop-cache", action="store_true",
+                   help="evict each case's local files from this node's page cache before every measurement "
+                        "(Linux; makes every repeat read from storage, not memory)")
     p.add_argument("-o", "--output", help="CSV path (default results/<config>_<timestamp>.csv)")
     p.add_argument("--dry-run", action="store_true", help="list the matrix and exit")
     a = p.parse_args(argv)
@@ -78,8 +84,12 @@ def main(argv: list[str] | None = None) -> int:
     default_timeout = float(cfg.run.get("timeout_s", 1800))
 
     n, scheduler = cfg.parallelism(a.concurrency, a.scheduler)
+    if a.drop_cache and not a.dry_run:
+        from .cache import SUPPORTED
+        if not SUPPORTED:
+            p.error("--drop-cache needs posix_fadvise (Linux)")
     print(f"{len(cases)} cases x {len(workloads)} workloads x {repeats} repeats  "
-          f"(concurrency={n}, dask scheduler={scheduler})")
+          f"(concurrency={n}, dask scheduler={scheduler}{', page cache dropped before each run' if a.drop_cache else ''})")
     for c in cases:
         print(f"  {c.name:24s} {c.format:9s} {c.platform}")
     if a.dry_run:
@@ -101,6 +111,9 @@ def main(argv: list[str] | None = None) -> int:
                 for wl in workloads:
                     if (c.name, wl) in timed_out:
                         continue  # it timed out on an earlier repeat; don't spend the timeout again
+                    cache = {}
+                    if a.drop_cache:
+                        cache = {k: v for k, v in cache_drop(c, cfg).items() if k != "files"}
                     res = run_one(str(cfg.path), c.name, wl, a.timeout or c.timeout_s or default_timeout,
                                   a.concurrency, a.scheduler)
                     row = {
@@ -117,6 +130,8 @@ def main(argv: list[str] | None = None) -> int:
                         "dask_chunks": json.dumps(cfg.dask.get("chunks")),
                         "dask_scheduler": scheduler,
                         "concurrency": n if n else "",
+                        "drop_cache": a.drop_cache,
+                        **cache,
                         **res,
                     }
                     w.writerow(row)

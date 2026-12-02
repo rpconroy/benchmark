@@ -27,7 +27,7 @@ from .results import with_run_label  # noqa: E402
 
 DPI = 150
 FORMAT_ORDER = ["zarr", "icechunk", "icechunk-virtual", "kerchunk", "netcdf"]
-PLATFORM_ORDER = ["gcp", "boreas", "campaign", "lustre", "tds"]  # fixed categorical slots 1-5, never cycled
+PLATFORM_ORDER = ["gcp", "boreas", "campaign", "lustre", "tds", "flash"]  # fixed categorical slots 1-6, never cycled
 READ_WORKLOADS = ["global_field", "point_series", "regional_mean"]
 
 # Reference palette (categorical slots 1-8 in fixed order, stepped per mode) and chart chrome.
@@ -230,8 +230,9 @@ def _figure(title, subtitle, rows, panels, colors, th, path, *, xlabel, share_x=
 def _runs(df: pd.DataFrame) -> list[str]:
     """Run labels ordered dask-threads first, then by concurrency (the highest-N threads run is last of those)."""
     r = df[["run", "concurrency", "dask_scheduler"]].drop_duplicates()
-    r = r.assign(_off=r["dask_scheduler"].ne("threads"), _n=pd.to_numeric(r["concurrency"], errors="coerce").fillna(0))
-    return list(r.sort_values(["_off", "_n"])["run"])
+    r = r.assign(_off=r["dask_scheduler"].ne("threads"), _n=pd.to_numeric(r["concurrency"], errors="coerce").fillna(0),
+                 _cold=r["run"].str.endswith("cold cache"))
+    return list(r.sort_values(["_off", "_n", "_cold"], ascending=[True, True, False])["run"])  # warm run last
 
 
 def make_plots(df: pd.DataFrame, outdir: str | Path, theme: str = "light", log: bool = True) -> list[Path]:
