@@ -55,3 +55,9 @@ def test_throughput_one_panel_per_run(tmp_path):
     paths = make_plots(df, tmp_path)
     assert {p.name for p in paths} == {"startup.png", "throughput.png", "read_times.png"}
     assert all(p.stat().st_size > 5000 for p in paths)
+
+
+def test_linear_scale(tmp_path):
+    paths = make_plots(synthetic(), tmp_path, log=False)
+    assert {p.name for p in paths} == {"startup.png", "throughput.png", "read_times.png"}
+    assert all(p.stat().st_size > 5000 for p in paths)

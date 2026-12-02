@@ -1,6 +1,7 @@
 """Charts for benchmark CSVs: startup time, sustained throughput, and per-workload read time.
 
-Dot-and-range plots on a log axis (a bar's length is meaningless on a log scale): the dot is the median
+Dot-and-range plots on a log axis by default (a bar's length is meaningless on a log scale; pass ``log=False`` /
+``--linear`` for a linear axis starting at zero): the dot is the median
 of the warm repeats, the line spans their min-max, and a diamond marks the first (cold) run. Colour is the
 platform; rows are grouped by format and every row carries its name and value, so colour is never the only
 identifier.
@@ -113,9 +114,11 @@ def _layout(rows: list[dict]) -> tuple[list[tuple], float]:
     return items, y
 
 
-def _xlim(*all_stats: dict[str, dict]) -> tuple[float, float]:
+def _xlim(*all_stats: dict[str, dict], log: bool = True) -> tuple[float, float]:
     vals = [v for stats in all_stats for s in stats.values() for v in (s["center"], s["lo"], s["hi"], s["cold"]) if v]
     lo, hi = min(vals), max(vals)
+    if not log:
+        return 0.0, hi * 1.15  # from zero, with headroom for the value labels
     xmin = 10 ** math.floor(math.log10(lo / 3))  # room for a value label left of the dot
     xmax = hi * 4  # headroom for the value labels
     if xmax <= xmin * 10:
@@ -123,23 +126,26 @@ def _xlim(*all_stats: dict[str, dict]) -> tuple[float, float]:
     return xmin, xmax
 
 
-def _style_axes(ax, th: dict) -> None:
+def _style_axes(ax, th: dict, log: bool = True) -> None:
     ax.set_facecolor(th["surface"])
     for s in ("top", "right", "left"):
         ax.spines[s].set_visible(False)
     ax.spines["bottom"].set_color(th["axis"])
     ax.tick_params(axis="x", colors=th["ink2"], labelsize=8, length=3, color=th["axis"])
     ax.tick_params(axis="y", length=0, labelsize=9, labelcolor=th["ink2"])
-    ax.set_xscale("log")
-    ax.xaxis.set_major_formatter(FuncFormatter(lambda v, _: f"{v:g}"))
-    ax.xaxis.set_minor_formatter(NullFormatter())
+    if log:
+        ax.set_xscale("log")
+        ax.xaxis.set_major_formatter(FuncFormatter(lambda v, _: f"{v:g}"))
+        ax.xaxis.set_minor_formatter(NullFormatter())
+    else:
+        ax.xaxis.set_major_formatter(FuncFormatter(lambda v, _: f"{v:,g}"))
     ax.grid(axis="x", which="major", color=th["grid"], linewidth=0.7)
     ax.set_axisbelow(True)
 
 
-def _panel(ax, items, ymax, stats, colors, th, *, xlabel, show_names=True, show_headers=True, xlim=None):
-    _style_axes(ax, th)
-    xmin, xmax = xlim or (_xlim(stats) if stats else (1, 10))
+def _panel(ax, items, ymax, stats, colors, th, *, xlabel, show_names=True, show_headers=True, xlim=None, log=True):
+    _style_axes(ax, th, log)
+    xmin, xmax = xlim or (_xlim(stats, log=log) if stats else (1, 10))
     ax.set_xlim(xmin, xmax)
     ax.set_ylim(ymax - 0.4, -0.7)
     ax.set_xlabel(xlabel, color=th["ink2"], fontsize=9)
@@ -194,7 +200,7 @@ def _legend(fig, colors, all_stats, th, y_platforms, y_keys):
     fig.legend(handles=keys, bbox_to_anchor=(0.01, y_keys), ncol=len(keys), **kw)
 
 
-def _figure(title, subtitle, rows, panels, colors, th, path, *, xlabel, share_x=False):
+def _figure(title, subtitle, rows, panels, colors, th, path, *, xlabel, share_x=False, log=True):
     """``panels``: list of (panel title or None, stats dict). Shares the row layout across panels, and the
     x range too when ``share_x`` (so panels of the same quantity are directly comparable)."""
     items, ymax = _layout(rows)
@@ -207,10 +213,10 @@ def _figure(title, subtitle, rows, panels, colors, th, path, *, xlabel, share_x=
     axes = fig.subplots(1, n, sharey=True, squeeze=False,
                         gridspec_kw=dict(left=left_w, right=0.985, bottom=0.65 / height, top=top,
                                          wspace=0.08))[0]
-    xlim = _xlim(*[st for _, st in panels if st]) if share_x and any(st for _, st in panels) else None
+    xlim = _xlim(*[st for _, st in panels if st], log=log) if share_x and any(st for _, st in panels) else None
     for i, (ax, (ptitle, stats)) in enumerate(zip(axes, panels)):
         _panel(ax, items, ymax, stats, colors, th, xlabel=xlabel, show_names=i == 0, show_headers=i == 0,
-               xlim=xlim)
+               xlim=xlim, log=log)
         if ptitle:
             ax.set_title(ptitle, loc="left", color=th["ink"], fontsize=10, fontweight="bold", pad=6)
     fig.text(0.01, 1 - 0.28 / height, title, color=th["ink"], fontsize=13, fontweight="bold", va="center")
@@ -228,11 +234,12 @@ def _runs(df: pd.DataFrame) -> list[str]:
     return list(r.sort_values(["_off", "_n"])["run"])
 
 
-def make_plots(df: pd.DataFrame, outdir: str | Path, theme: str = "light") -> list[Path]:
+def make_plots(df: pd.DataFrame, outdir: str | Path, theme: str = "light", log: bool = True) -> list[Path]:
     """Write startup.png, throughput.png and read_times.png to ``outdir`` (those with data). Returns the paths.
 
     Runs at different concurrency are never pooled. Startup and read times use the headline run (the highest
-    concurrency on dask threads); throughput gets one panel per run on a shared axis.
+    concurrency on dask threads); throughput gets one panel per run on a shared axis. ``log=False`` draws linear
+    axes starting at zero.
     """
     th = THEMES[theme]
     out = Path(outdir)
@@ -242,6 +249,7 @@ def make_plots(df: pd.DataFrame, outdir: str | Path, theme: str = "light") -> li
     threaded = [r for r in runs if not df.loc[df["run"] == r, "dask_scheduler"].iloc[0] != "threads"]
     main = df[df["run"] == (threaded or runs)[-1]]
     colors = _platform_colors(df, th)
+    scale = "log scale" if log else "linear scale"
     written: list[Path] = []
 
     # 1. Startup: time to open the store and parse metadata.
@@ -251,8 +259,8 @@ def make_plots(df: pd.DataFrame, outdir: str | Path, theme: str = "light") -> li
     st = _stats(sel, sel["open_s"])
     if st:
         written.append(_figure(
-            "Startup time", "Time to open the store and parse its metadata (seconds, log scale). Lower is faster.",
-            rows, [(None, st)], colors, th, out / "startup.png", xlabel="open time (s)"))
+            "Startup time", "Time to open the store and parse its metadata (seconds, " + scale + "). Lower is faster.",
+            rows, [(None, st)], colors, th, out / "startup.png", xlabel="open time (s)", log=log))
 
     # 2. Sustained throughput: bulk_read delivers every byte it reads, so it is comparable across formats.
     bulk = df[df["workload"] == "bulk_read"]
@@ -267,10 +275,10 @@ def make_plots(df: pd.DataFrame, outdir: str | Path, theme: str = "light") -> li
         if panels:
             written.append(_figure(
                 "Sustained read throughput",
-                "Decompressed data delivered by a full-grid, multi-day read (MB/s, log scale). Higher is faster."
+                "Decompressed data delivered by a full-grid, multi-day read (MB/s, " + scale + "). Higher is faster."
                 + (" N = concurrency cap per layer." if len(panels) > 1 else ""),
                 _rows(bulk), panels, colors, th, out / "throughput.png", xlabel="throughput (MB/s)",
-                share_x=True))
+                share_x=True, log=log))
     else:
         print("[plots] no bulk_read runs in these CSVs; throughput chart skipped")
 
@@ -284,6 +292,6 @@ def make_plots(df: pd.DataFrame, outdir: str | Path, theme: str = "light") -> li
                 panels.append((w.replace("_", " "), st))
     if panels:
         written.append(_figure(
-            "Read time by access pattern", "Time to read after opening (seconds, log scale). Lower is faster.",
-            _rows(main), panels, colors, th, out / "read_times.png", xlabel="read time (s)"))
+            "Read time by access pattern", "Time to read after opening (seconds, " + scale + "). Lower is faster.",
+            _rows(main), panels, colors, th, out / "read_times.png", xlabel="read time (s)", log=log))
     return written

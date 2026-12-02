@@ -2,7 +2,7 @@
 
     python -m era5bench.results results/*.csv
     python -m era5bench.results results/*.csv --warm-only --metric read_s
-    python -m era5bench.results results/*.csv --plot [DIR] [--theme dark]   # PNG charts
+    python -m era5bench.results results/*.csv --plot [DIR] [--theme dark] [--linear]   # PNG charts
 """
 
 from __future__ import annotations
@@ -70,6 +70,7 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--plot", nargs="?", const="results/plots", metavar="DIR",
                    help="also write startup/throughput/read-time PNG charts to DIR (default results/plots)")
     p.add_argument("--theme", choices=["light", "dark"], default="light", help="chart theme for --plot")
+    p.add_argument("--linear", action="store_true", help="linear x axes for --plot (default: log)")
     a = p.parse_args(argv)
 
     df = load(a.csv)
@@ -86,7 +87,7 @@ def main(argv: list[str] | None = None) -> int:
     if a.plot:
         from .plots import make_plots  # lazy: matplotlib is only needed for charts
 
-        for path in make_plots(df, a.plot, a.theme):
+        for path in make_plots(df, a.plot, a.theme, log=not a.linear):
             print(f"[plots] wrote {path}")
     return 0
 
